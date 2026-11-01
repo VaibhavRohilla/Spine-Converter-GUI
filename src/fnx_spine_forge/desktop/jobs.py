@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from threading import Event, Lock
+from typing import assert_never
 from uuid import UUID
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
@@ -33,6 +34,10 @@ from .contracts import (
     SkeletonInspectionResult,
 )
 from .services import DesktopServices
+
+MAX_CONCURRENT_JOBS = 12
+MAX_WORKER_THREADS = 3
+TERMINAL_HISTORY_LIMIT = 40
 
 
 class _Signals(QObject):
@@ -98,9 +103,10 @@ class _Worker(QRunnable):
                         skeleton = self.services.inspect_skeleton(source)
                     if token.cancelled:
                         raise InterruptedError("Cancelled after skeleton inspection")
-                    result = SkeletonInspectionResult(
-                        job_id, skeleton, self.services.skeleton_capabilities(skeleton)
-                    )
+                    capabilities = self.services.skeleton_capabilities(skeleton)
+                    if token.cancelled:
+                        raise InterruptedError("Cancelled after skeleton qualification")
+                    result = SkeletonInspectionResult(job_id, skeleton, capabilities)
                 case AtlasInspectionJob(job_id, source, output_validation):
                     if token.cancelled:
                         raise InterruptedError("Cancelled before inspection began")
@@ -203,6 +209,8 @@ class _Worker(QRunnable):
                     result = AtlasConversionResult(
                         job_id, destination, source_version, target, True
                     )
+                case _ as unreachable:
+                    assert_never(unreachable)
         except Exception as exc:
             cancelled = isinstance(exc, InterruptedError) and self.cancelled.is_set()
             self.signals.failed.emit(
@@ -242,6 +250,7 @@ class JobController(QObject):
     failed = Signal(JobFailure)
     progress = Signal(JobProgress)
     state_changed = Signal(UUID, JobState)
+    cleaned = Signal(UUID)
 
     def __init__(
         self, services: DesktopServices | None = None, parent: QObject | None = None
@@ -255,7 +264,7 @@ class JobController(QObject):
         self._lock = Lock()
         self._accepting = True
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(3)
+        self._pool.setMaxThreadCount(MAX_WORKER_THREADS)
 
     @property
     def jobs(self) -> dict[UUID, ActiveJob]:
@@ -272,11 +281,20 @@ class JobController(QObject):
         with self._lock:
             return len(self._workers)
 
+    @property
+    def accepting(self) -> bool:
+        with self._lock:
+            return self._accepting
+
     def submit(self, request: JobRequest) -> UUID:
         destination = request_destination(request)
         with self._lock:
             if not self._accepting:
                 raise RuntimeError("Desktop application is shutting down")
+            if len(self._workers) >= MAX_CONCURRENT_JOBS:
+                raise RuntimeError("Desktop job capacity is full; wait for a job to finish")
+            if request.job_id in self._workers or request.job_id in self._jobs:
+                raise ValueError(f"Job ID {request.job_id} is already active")
             if destination is not None:
                 normalized = destination.resolve(strict=False)
                 if normalized in self._destinations:
@@ -299,6 +317,8 @@ class JobController(QObject):
             job = self._jobs.get(job_id)
             if worker is None or job is None:
                 return
+            if job.state in {JobState.CANCELLED, JobState.FAILED, JobState.SUCCEEDED}:
+                return
             worker.cancel()
             self._jobs[job_id] = ActiveJob(job.request, JobState.CANCELLATION_REQUESTED)
         self.state_changed.emit(job_id, JobState.CANCELLATION_REQUESTED)
@@ -312,9 +332,6 @@ class JobController(QObject):
     def stop_accepting(self) -> None:
         with self._lock:
             self._accepting = False
-
-    def wait_for_idle(self) -> None:
-        self._pool.waitForDone()
 
     @Slot(UUID)
     def _started(self, job_id: UUID) -> None:
@@ -337,19 +354,22 @@ class JobController(QObject):
 
     @Slot(JobFailure)
     def _failed(self, failure: JobFailure) -> None:
-        self._terminal(
-            failure.job_id,
-            JobState.CANCELLED if failure.cancelled else JobState.FAILED,
-        )
+        state = JobState.CANCELLED if failure.cancelled else JobState.FAILED
+        self._terminal(failure.job_id, state, failure)
         self.failed.emit(failure)
 
-    def _terminal(self, job_id: UUID, state: JobState) -> None:
+    def _terminal(self, job_id: UUID, state: JobState, failure: JobFailure | None = None) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is not None:
-                terminal = ActiveJob(job.request, state)
+            if job is not None and job.state not in {
+                JobState.CANCELLED,
+                JobState.FAILED,
+                JobState.SUCCEEDED,
+            }:
+                terminal = ActiveJob(job.request, state, failure)
+                self._jobs[job_id] = terminal
                 self._history.append(terminal)
-                del self._history[:-40]
+                del self._history[:-TERMINAL_HISTORY_LIMIT]
         self.state_changed.emit(job_id, state)
 
     @Slot(UUID)
@@ -360,3 +380,4 @@ class JobController(QObject):
             destination = request_destination(job.request) if job is not None else None
             if destination is not None:
                 self._destinations.discard(destination.resolve(strict=False))
+        self.cleaned.emit(job_id)

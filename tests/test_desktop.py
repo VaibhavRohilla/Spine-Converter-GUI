@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication, QComboBox
+from test_rc1_qualification import subset
 
 from fnx_spine_forge.binary import BinaryCodecRegistry
 from fnx_spine_forge.bundle_models import SkeletonFormat
+from fnx_spine_forge.conversion.planner import ConversionPlanner
 from fnx_spine_forge.conversion.registry import EXACT_ROUTE_PAIRS
 from fnx_spine_forge.desktop.contracts import (
     JobState,
@@ -24,7 +27,7 @@ from fnx_spine_forge.desktop.contracts import (
     SkeletonInspectionJob,
     Tool,
 )
-from fnx_spine_forge.desktop.jobs import JobController
+from fnx_spine_forge.desktop.jobs import MAX_CONCURRENT_JOBS, JobController
 from fnx_spine_forge.desktop.services import DesktopServices, PublishedConversion
 from fnx_spine_forge.desktop.window import MainWindow
 from fnx_spine_forge.json_types import encode_json
@@ -38,12 +41,21 @@ def application() -> QApplication:
 
 
 def _wait(window: MainWindow, app: QApplication) -> None:
-    from time import monotonic, sleep
+    if window.jobs.active_count:
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
 
-    deadline = monotonic() + 10
-    while window.jobs.active_count and monotonic() < deadline:
-        app.processEvents()
-        sleep(0.001)
+        def cleaned(_job_id: UUID) -> None:
+            if window.jobs.active_count == 0:
+                loop.quit()
+
+        window.jobs.cleaned.connect(cleaned)
+        if window.jobs.active_count:
+            timer.start(10_000)
+            loop.exec()
+        window.jobs.cleaned.disconnect(cleaned)
     app.processEvents()
     assert window.jobs.active_count == 0
 
@@ -86,6 +98,69 @@ def test_bundle_ui_converts_real_fixture_and_reinspects(
     window.close()
 
 
+def test_bundle_mapping_reinspection_passes_same_override_to_conversion(
+    application: QApplication, tmp_path: Path
+) -> None:
+    source = tmp_path / "mapped-atlas-bundle"
+    source.mkdir()
+    skeleton = subset()
+    skeleton["slots"] = [
+        {"name": "body", "bone": "root", "attachment": "body"}
+    ]
+    skeleton["skins"] = [
+        {
+            "name": "default",
+            "attachments": {"body": {"body": {"type": "region", "path": "body"}}},
+        }
+    ]
+    (source / "hero.json").write_text(json.dumps(skeleton), encoding="utf-8")
+    image = Path("tests/fixtures/spine38/golden_ingot.png").read_bytes()
+    for name in ("first", "second"):
+        (source / f"{name}.atlas").write_text(
+            f"{name}.png\nformat: RGBA8888\nbody\n  xy: 0,0\n  size: 4,4\n",
+            encoding="utf-8",
+        )
+        (source / f"{name}.png").write_bytes(image)
+    window = MainWindow()
+    page = window.tool_pages[Tool.BUNDLE]
+    window._load_source(Tool.BUNDLE, str(source))
+    _wait(window, application)
+    assert window._inspection is not None
+    diagnostic = next(
+        row
+        for row in window._inspection.manifest.diagnostics
+        if row.code == "AMBIGUOUS_ATLAS"
+    )
+    candidates_value = diagnostic.context["atlases"]
+    assert isinstance(candidates_value, (list, tuple))
+    choice = page.mapping_controls.findChild(QComboBox)
+    assert choice is not None
+    assert {choice.itemData(i) for i in range(1, choice.count())} == set(candidates_value)
+    choice.setCurrentIndex(1)
+    _wait(window, application)
+    selected = choice.currentData()
+    assert window._bundle_mappings.atlases["hero.json"] == selected
+    assert window._inspection is not None
+    assert window._inspection.states["hero.json"].value == "READY"
+    assert "AMBIGUOUS_TEXTURE" not in window.problems.toPlainText()
+    target = "4.2.43"
+    plan = ConversionPlanner().plan("3.8.99", target)
+    assert plan.qualification is not None and not plan.qualification.qualified
+    page.experimental.setChecked(True)
+    page.target.setCurrentText(target)
+    output = tmp_path / "mapped-atlas.zip"
+    window._outputs[Tool.BUNDLE] = output
+    page.destination.setText(str(output))
+    window._refresh_controls(Tool.BUNDLE)
+    assert page.convert_button.isEnabled()
+    page.convert_button.click()
+    _wait(window, application)
+    assert window.status.text() == f"Bundle published: {output}"
+    assert output.is_file()
+    assert window.services.inspect_bundle(output).manifest.bundles
+    window.close()
+
+
 def test_bundle_ui_resolves_ambiguous_texture_with_validated_mapping(
     application: QApplication, tmp_path: Path
 ) -> None:
@@ -93,13 +168,21 @@ def test_bundle_ui_resolves_ambiguous_texture_with_validated_mapping(
     (source / "atlases").mkdir(parents=True)
     (source / "a").mkdir()
     (source / "b").mkdir()
-    (source / "hero.json").write_text(
-        '{"skeleton":{"spine":"3.8.75"},"bones":[{"name":"root"}],'
-        '"slots":[],"skins":{},"animations":{}}',
-        encoding="utf-8",
-    )
+    skeleton = {
+        "skeleton": {"spine": "3.8.75"},
+        "bones": [{"name": "root"}],
+        "slots": [{"name": "body", "bone": "root", "attachment": "body"}],
+        "skins": [
+            {
+                "name": "default",
+                "attachments": {"body": {"body": {"type": "region", "path": "body"}}},
+            }
+        ],
+        "animations": {},
+    }
+    (source / "hero.json").write_text(json.dumps(skeleton), encoding="utf-8")
     (source / "atlases" / "hero.atlas").write_text(
-        "texture.png\nsize: 4,4\nformat: RGBA8888\nregion\n  xy: 0,0\n  size: 4,4\n",
+        "texture.png\nformat: RGBA8888\nbody\n  xy: 0,0\n  size: 4,4\n",
         encoding="utf-8",
     )
     png = Path("tests/fixtures/spine38/golden_ingot.png").read_bytes()
@@ -111,14 +194,42 @@ def test_bundle_ui_resolves_ambiguous_texture_with_validated_mapping(
     _wait(window, application)
     assert window._inspection is not None
     assert any(d.code == "AMBIGUOUS_TEXTURE" for d in window._inspection.manifest.diagnostics)
+    texture_diagnostic = next(
+        item
+        for item in window._inspection.manifest.diagnostics
+        if item.code == "AMBIGUOUS_TEXTURE"
+    )
+    mapping_key = (
+        texture_diagnostic.path or "",
+        str(texture_diagnostic.context["referenced_page"]),
+    )
     assert not page.convert_button.isEnabled()
     choice = page.mapping_controls.findChild(QComboBox)
     assert choice is not None and choice.count() == 3
+    candidates = tuple(choice.itemData(index) for index in range(1, choice.count()))
+    assert len(candidates) == 2
     choice.setCurrentIndex(1)
     _wait(window, application)
     assert window._inspection is not None
     assert not any(d.code == "AMBIGUOUS_TEXTURE" for d in window._inspection.manifest.diagnostics)
     assert window._inspection.states["hero.json"] is not None
+    selected = choice.currentData()
+    assert window._bundle_mappings.textures[mapping_key] == selected
+    assert window._inspection.states["hero.json"].value == "READY"
+    assert "AMBIGUOUS_ATLAS" not in window.problems.toPlainText()
+    page.target.setCurrentText("3.8.99")
+    page.experimental.setChecked(True)
+    page.source_risk.setChecked(True)
+    output = tmp_path / "resolved-texture.zip"
+    window._outputs[Tool.BUNDLE] = output
+    page.destination.setText(str(output))
+    window._refresh_controls(Tool.BUNDLE)
+    assert page.convert_button.isEnabled()
+    page.convert_button.click()
+    _wait(window, application)
+    assert window.status.text() == "Bundle published: " + str(output), window.problems.toPlainText()
+    assert output.is_file()
+    assert window.services.inspect_bundle(output).manifest.bundles
     window.close()
 
 
@@ -143,6 +254,28 @@ def test_bundle_ui_reports_missing_texture_separately(
     assert window._inspection is not None
     assert any(d.code == "MISSING_TEXTURE" for d in window._inspection.manifest.diagnostics)
     assert not any(d.code == "AMBIGUOUS_TEXTURE" for d in window._inspection.manifest.diagnostics)
+    assert not page.convert_button.isEnabled()
+    window.close()
+
+
+def test_bundle_ui_reports_missing_atlas_separately(
+    application: QApplication, tmp_path: Path
+) -> None:
+    source = tmp_path / "missing-atlas"
+    source.mkdir()
+    (source / "hero.json").write_text(
+        '{"skeleton":{"spine":"3.8.75"},"bones":[{"name":"root"}],'
+        '"slots":[],"skins":{},"animations":{}}',
+        encoding="utf-8",
+    )
+    window = MainWindow()
+    page = window.tool_pages[Tool.BUNDLE]
+    window._load_source(Tool.BUNDLE, str(source))
+    _wait(window, application)
+    assert window._inspection is not None
+    codes = {diagnostic.code for diagnostic in window._inspection.manifest.diagnostics}
+    assert not codes.intersection({"AMBIGUOUS_ATLAS", "AMBIGUOUS_TEXTURE"})
+    assert "AMBIGUOUS_ATLAS" not in codes
     assert not page.convert_button.isEnabled()
     assert page.mapping_controls.layout().count() == 0
     window.close()
@@ -414,6 +547,7 @@ def test_atlas_ui_converts_exact_supported_fixture_route(
     target = "4.2.43"
     assert ("3.8.75", target) in EXACT_ROUTE_PAIRS
     page.target.setCurrentText(target)
+    assert page.target.currentText() == target
     output = tmp_path / "atlas-gui.atlas"
     window._outputs[Tool.ATLAS] = output
     page.destination.setText(str(output))
@@ -438,12 +572,160 @@ def test_unqualified_atlas_route_is_not_selectable(application: QApplication) ->
     window.close()
 
 
+def test_unqualified_atlas_target_requires_explicit_authorization(
+    application: QApplication, tmp_path: Path
+) -> None:
+    window = MainWindow()
+    page = window.tool_pages[Tool.ATLAS]
+    source = Path("tests/fixtures/spine38/golden_ingot.atlas").resolve()
+    window._load_source(Tool.ATLAS, str(source))
+    _wait(window, application)
+    page.version_policy.setCurrentText("3.8.75")
+    unqualified_target = next(
+        target
+        for target in window.services.atlas_targets("3.8.75")
+        if not window.services.atlas_capability("3.8.75", target).qualification.qualified
+    )
+    page.target.setCurrentText(unqualified_target)
+    output = tmp_path / "explicit-experimental.atlas"
+    window._outputs[Tool.ATLAS] = output
+    page.destination.setText(str(output))
+    window._refresh_controls(Tool.ATLAS)
+    assert page.target.currentText() == unqualified_target
+    assert not page.convert_button.isEnabled()
+    page.experimental.setChecked(True)
+    assert page.convert_button.isEnabled()
+    window.close()
+
+
 def test_window_shutdown_stops_job_submission(application: QApplication) -> None:
     window = MainWindow()
     window.jobs.stop_accepting()
     with pytest.raises(RuntimeError, match="shutting down"):
         window.jobs.submit(SkeletonInspectionJob(__import__("uuid").uuid4(), Path("missing.json")))
     window.close()
+
+
+def test_failed_reinspection_cannot_reuse_old_source_qualification(
+    application: QApplication, tmp_path: Path
+) -> None:
+    window = MainWindow()
+    page = window.tool_pages[Tool.SKELETON]
+    valid = Path("tests/fixtures/binary/official42/powerup-ess.json").resolve()
+    window._load_source(Tool.SKELETON, str(valid))
+    _wait(window, application)
+    page.experimental.setChecked(True)
+    output = tmp_path / "stale-qualified.json"
+    window._outputs[Tool.SKELETON] = output
+    page.destination.setText(str(output))
+    window._refresh_controls(Tool.SKELETON)
+    assert page.convert_button.isEnabled()
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{}", encoding="utf-8")
+    window._load_source(Tool.SKELETON, str(invalid))
+    assert window._skeleton is None
+    assert not page.convert_button.isEnabled()
+    _wait(window, application)
+    assert window._skeleton is None
+    assert not page.convert_button.isEnabled()
+    assert not output.exists()
+    window.close()
+
+
+def test_failed_job_diagnostics_are_retained_in_terminal_history(
+    application: QApplication,
+) -> None:
+    controller = JobController()
+    request = SkeletonInspectionJob(uuid4(), Path("missing-skeleton.json"))
+    controller.submit(request)
+    _drain_controller(controller, application)
+    assert len(controller.history) == 1
+    terminal = controller.history[0]
+    assert terminal.state is JobState.FAILED
+    assert terminal.failure is not None
+    assert terminal.failure.message
+    assert terminal.failure.cancelled is False
+
+
+def test_output_validation_failure_remains_visible_and_typed(
+    application: QApplication, tmp_path: Path
+) -> None:
+    invalid_output = tmp_path / "invalid-output.json"
+    invalid_output.write_text("{}", encoding="utf-8")
+    window = MainWindow()
+    window._outputs[Tool.SKELETON] = invalid_output
+    window._validate(Tool.SKELETON)
+    _wait(window, application)
+    assert "OUTPUT_VALIDATION_FAILED" in window.problems.toPlainText()
+    terminal = window.jobs.history[-1]
+    assert terminal.state is JobState.FAILED
+    assert terminal.failure is not None
+    assert "Skeleton" in terminal.failure.message or "skeleton" in terminal.failure.message
+    window.close()
+
+
+def test_conversion_backend_exception_is_visible_and_never_publishes(
+    application: QApplication, tmp_path: Path
+) -> None:
+    class FailingServices(DesktopServices):
+        def convert_skeleton_format(
+            self,
+            source: Path,
+            target: str,
+            output: Path,
+            output_format: SkeletonFormat,
+            *,
+            experimental: bool = False,
+            allow_source_risk: bool = False,
+            before_publish: Callable[[], None] | None = None,
+        ) -> PublishedConversion:
+            raise RuntimeError("controlled backend conversion failure")
+
+    window = MainWindow(FailingServices())
+    source = Path("tests/fixtures/binary/official42/powerup-ess.json").resolve()
+    window._load_source(Tool.SKELETON, str(source))
+    _wait(window, application)
+    output = tmp_path / "backend-failure.json"
+    page = window.tool_pages[Tool.SKELETON]
+    window._outputs[Tool.SKELETON] = output
+    page.destination.setText(str(output))
+    window._refresh_controls(Tool.SKELETON)
+    page.convert_button.click()
+    _wait(window, application)
+    assert not output.exists()
+    assert "controlled backend conversion failure" in window.problems.toPlainText()
+    failure = window.jobs.history[-1].failure
+    assert failure is not None and failure.message == "controlled backend conversion failure"
+    window.close()
+
+
+def test_job_submission_capacity_is_bounded(application: QApplication) -> None:
+    entered = Event()
+    release = Event()
+
+    class CapacityServices(DesktopServices):
+        def inspect_skeleton(self, source: Path):
+            entered.set()
+            release.wait()
+            return DesktopServices().inspect_skeleton(
+                Path("tests/fixtures/binary/official42/powerup-ess.json").resolve()
+            )
+
+    controller = JobController(CapacityServices())
+    requests = tuple(
+        SkeletonInspectionJob(uuid4(), Path(f"queued-{index}.json"))
+        for index in range(MAX_CONCURRENT_JOBS)
+    )
+    for request in requests:
+        controller.submit(request)
+    assert entered.wait(5)
+    with pytest.raises(RuntimeError, match="capacity is full"):
+        controller.submit(SkeletonInspectionJob(uuid4(), Path("overflow.json")))
+    release.set()
+    _drain_controller(controller, application)
+    assert len(controller.history) == MAX_CONCURRENT_JOBS
+    assert all(job.state is JobState.SUCCEEDED for job in controller.history)
 
 
 def test_repeated_close_is_nonblocking_and_does_not_destroy_worker(
@@ -504,6 +786,38 @@ def test_repeated_close_is_nonblocking_and_does_not_destroy_worker(
     assert window.jobs.active_count == 0
 
 
+def test_close_finishes_after_stale_inspection_workers_are_cleaned(
+    application: QApplication, tmp_path: Path
+) -> None:
+    entered = Event()
+    release = Event()
+
+    class HeldInspectionServices(DesktopServices):
+        def inspect_skeleton(self, source: Path):
+            entered.set()
+            release.wait()
+            return DesktopServices().inspect_skeleton(
+                Path("tests/fixtures/binary/official42/powerup-ess.json").resolve()
+            )
+
+    source_a = tmp_path / "source-a.json"
+    source_b = tmp_path / "source-b.json"
+    fixture = Path("tests/fixtures/binary/official42/powerup-ess.json").read_text()
+    source_a.write_text(fixture, encoding="utf-8")
+    source_b.write_text(fixture, encoding="utf-8")
+    window = MainWindow(HeldInspectionServices())
+    window.show()
+    window._load_source(Tool.SKELETON, str(source_a))
+    assert entered.wait(5)
+    window._load_source(Tool.SKELETON, str(source_b))
+    window.close()
+    assert window.jobs.active_count == 2
+    release.set()
+    _wait(window, application)
+    assert window.jobs.active_count == 0
+    assert not window.isVisible()
+
+
 def test_cancellation_before_dispatch_has_one_cancelled_terminal(
     application: QApplication, tmp_path: Path
 ) -> None:
@@ -529,14 +843,7 @@ def test_cancellation_before_dispatch_has_one_cancelled_terminal(
     controller.submit(second)
     controller.cancel(second.job_id)
     release.set()
-    from time import monotonic, sleep
-
-    deadline = monotonic() + 10
-    while controller.active_count and monotonic() < deadline:
-        application.processEvents()
-        sleep(0.001)
-    application.processEvents()
-    assert controller.active_count == 0
+    _drain_controller(controller, application)
     states = {job.request.job_id: job.state for job in controller.history}
     assert states[first.job_id] is JobState.FAILED
     assert states[second.job_id] is JobState.CANCELLED
@@ -589,14 +896,7 @@ def test_cancellation_after_successful_publication_remains_succeeded(
     assert output.is_file()
     controller.cancel(request.job_id)
     release.set()
-    from time import monotonic, sleep
-
-    deadline = monotonic() + 10
-    while controller.active_count and monotonic() < deadline:
-        application.processEvents()
-        sleep(0.001)
-    application.processEvents()
-    assert controller.active_count == 0
+    _drain_controller(controller, application)
     assert [job.state for job in controller.history].count(JobState.SUCCEEDED) == 1
     assert not any(job.state in {JobState.CANCELLED, JobState.FAILED} for job in controller.history)
 
@@ -626,12 +926,21 @@ def test_cancellation_during_interruptible_inspection_is_observed(
 
 
 def _drain_controller(controller: JobController, application: QApplication) -> None:
-    from time import monotonic, sleep
+    if controller.active_count:
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
 
-    deadline = monotonic() + 10
-    while controller.active_count and monotonic() < deadline:
-        application.processEvents()
-        sleep(0.001)
+        def cleaned(_job_id: UUID) -> None:
+            if controller.active_count == 0:
+                loop.quit()
+
+        controller.cleaned.connect(cleaned)
+        if controller.active_count:
+            timer.start(10_000)
+            loop.exec()
+        controller.cleaned.disconnect(cleaned)
     application.processEvents()
     assert controller.active_count == 0
 
@@ -686,14 +995,7 @@ def test_two_jobs_cannot_claim_same_normalized_destination(
     with pytest.raises(ValueError, match="owns this output"):
         controller.submit(second)
     release.set()
-    from time import monotonic, sleep
-
-    deadline = monotonic() + 10
-    while controller.active_count and monotonic() < deadline:
-        application.processEvents()
-        sleep(0.001)
-    application.processEvents()
-    assert controller.active_count == 0
+    _drain_controller(controller, application)
     assert output.is_file()
 
 

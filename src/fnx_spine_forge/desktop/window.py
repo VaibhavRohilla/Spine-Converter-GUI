@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import assert_never, cast
+from typing import assert_never
 from uuid import UUID, uuid4
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -60,7 +60,7 @@ from .contracts import (
     Tool,
 )
 from .jobs import JobController
-from .services import ConversionCapability, DesktopServices, atlas_route_exists
+from .services import ConversionCapability, DesktopServices
 from .settings import ApplicationSettings
 
 _STYLE = """
@@ -224,13 +224,14 @@ class MainWindow(QMainWindow):
         self._requests: dict[UUID, JobRequest] = {}
         self.setWindowTitle("FNX Spine Forge")
         self.setMinimumSize(900, 600)
-        self.resize(self.settings.window_size(self.size()))
         self.setStyleSheet(_STYLE)
         self._build()
+        self.resize(self.settings.window_size(self.size()))
         self.jobs.finished.connect(self._job_finished)
         self.jobs.failed.connect(self._job_failed)
         self.jobs.progress.connect(self._job_progress)
         self.jobs.state_changed.connect(self._job_state)
+        self.jobs.cleaned.connect(self._job_cleaned)
 
     def _build(self) -> None:
         root = QWidget()
@@ -283,6 +284,7 @@ class MainWindow(QMainWindow):
         self.problems = QPlainTextEdit()
         self.problems.setReadOnly(True)
         self.problems.setMaximumHeight(96)
+        self.problems.setMaximumBlockCount(500)
         self.problems.setPlaceholderText("Problems and qualification diagnostics appear here.")
         bottom_layout.addWidget(self.status)
         bottom_layout.addWidget(self.problems)
@@ -296,13 +298,14 @@ class MainWindow(QMainWindow):
             page.intake.dropped.connect(self._path_callback(tool))
             page.target.currentTextChanged.connect(self._text_callback(tool))
             page.format.currentTextChanged.connect(self._text_callback(tool))
+            page.experimental.toggled.connect(self._authorization_callback(tool))
             page.output_button.clicked.connect(self._button_callback(self._choose_output, tool))
             page.convert_button.clicked.connect(self._button_callback(self._convert, tool))
             page.cancel_button.clicked.connect(self._button_callback(self._cancel, tool))
             page.validate_button.clicked.connect(self._button_callback(self._validate, tool))
             page.open_output_button.clicked.connect(self._button_callback(self._open_output, tool))
             page.tree.itemSelectionChanged.connect(self._selection_callback(tool))
-            page.version_policy.currentTextChanged.connect(self._text_callback(tool))
+            page.version_policy.currentTextChanged.connect(self._atlas_source_callback)
         for index, tool in enumerate(Tool):
             action = QAction(tool.value, self)
             action.setShortcut(QKeySequence(f"Ctrl+{index + 1}"))
@@ -329,26 +332,39 @@ class MainWindow(QMainWindow):
 
     def _text_callback(self, tool: Tool) -> Callable[[str], None]:
         def invoke(_text: str) -> None:
-            if tool is Tool.ATLAS:
-                selected = cast(str, self.tool_pages[tool].version_policy.currentData())
-                self._atlas_version = selected if isinstance(selected, str) and selected else None
-                if self._atlas is not None:
-                    page = self.tool_pages[tool]
-                    page.target.blockSignals(True)
-                    page.target.clear()
-                    targets = list(self.services.atlas_targets(self._atlas_version or ""))
-                    page.target.addItems(targets)
-                    if targets:
-                        page.target.setCurrentText(targets[0])
-                    page.target.blockSignals(False)
-                    self._refresh_controls(tool)
-                return
             if tool is Tool.SKELETON and self._skeleton is not None:
                 self._refresh_controls(tool)
                 return
             self._refresh_controls(tool)
 
         return invoke
+
+    def _authorization_callback(self, tool: Tool) -> Callable[[bool], None]:
+        def refresh(_authorized: bool) -> None:
+            self._refresh_controls(tool)
+
+        return refresh
+
+    @Slot(str)
+    def _atlas_source_callback(self, _text: str) -> None:
+        page = self.tool_pages[Tool.ATLAS]
+        selected = page.version_policy.currentText()
+        self._atlas_version = (
+            selected if selected in self.services.atlas_source_versions() else None
+        )
+        if self._atlas is None:
+            return
+        current_target = page.target.currentText()
+        page.target.blockSignals(True)
+        page.target.clear()
+        targets = list(self.services.atlas_targets(self._atlas_version or ""))
+        page.target.addItems(targets)
+        if current_target in targets:
+            page.target.setCurrentText(current_target)
+        elif targets:
+            page.target.setCurrentText(targets[0])
+        page.target.blockSignals(False)
+        self._refresh_controls(Tool.ATLAS)
 
     def _selection_callback(self, tool: Tool) -> Callable[[], None]:
         def invoke() -> None:
@@ -390,6 +406,8 @@ class MainWindow(QMainWindow):
         elif not path.is_file():
             self._show_problem("INVALID_SOURCE", "Choose a readable source file.")
             return
+        if self._source.get(tool) != path:
+            self._reset_inspection(tool)
         self._source[tool] = path
         self.source_label.setText(str(path))
         self.source_label.setToolTip(str(path))
@@ -397,6 +415,31 @@ class MainWindow(QMainWindow):
         self.problems.clear()
         self.tool_pages[tool].tree.clear()
         self._submit_inspection(tool, path, self._bundle_mappings)
+        self._refresh_controls(tool)
+
+    def _reset_inspection(self, tool: Tool) -> None:
+        page = self.tool_pages[tool]
+        page.convert_button.setEnabled(False)
+        if tool is Tool.BUNDLE:
+            self._inspection = None
+            self._bundle_mappings = DependencyMappings()
+            page.mapping_controls.setVisible(False)
+            self.inspector_title.setText("INSPECTOR")
+            self.inspector_details.setText("Inspecting bundle dependencies…")
+        elif tool is Tool.SKELETON:
+            self._skeleton = None
+            self._skeleton_capabilities = ()
+            self.inspector_title.setText("INSPECTOR")
+            self.inspector_details.setText("Inspecting skeleton features…")
+        elif tool is Tool.ATLAS:
+            self._atlas = None
+            self._atlas_version = None
+            page.version_policy.setCurrentIndex(0)
+            page.target.clear()
+            self.inspector_title.setText("INSPECTOR")
+            self.inspector_details.setText("Inspecting atlas pages and regions…")
+        else:
+            assert_never(tool)
 
     def _choose_output(self, tool: Tool) -> None:
         page = self.tool_pages[tool]
@@ -478,12 +521,14 @@ class MainWindow(QMainWindow):
                 page.format.setCurrentText(selected_format)
             page.format.blockSignals(False)
         elif tool is Tool.ATLAS and self._atlas is not None and self._atlas_version:
-            qualified = atlas_route_exists(self._atlas_version, target)
+            atlas_capability = self.services.atlas_capability(self._atlas_version, target)
+            qualified = atlas_capability.qualification.qualified
             page.target.blockSignals(True)
             current = target
             page.target.clear()
             atlas_targets = list(self.services.atlas_targets(self._atlas_version))
             page.target.addItems(atlas_targets)
+            page.target.setCurrentText(current if current in atlas_targets else "")
             page.target.blockSignals(False)
         unresolved = False
         if tool is Tool.BUNDLE and self._inspection is not None:
@@ -509,26 +554,52 @@ class MainWindow(QMainWindow):
         elif output is not None and tool is Tool.ATLAS:
             extension_matches = output.suffix.lower() == ".atlas"
         elif output is not None and tool is Tool.BUNDLE:
-            container_value = cast(str, page.format.currentData())
+            container_value = page.format.currentText().lower()
             extension_matches = (
                 container_value == PackageContainer.FOLDER.value
                 if output.is_dir()
                 else output.suffix.lower() == ".zip"
             )
+        page.validate_button.setEnabled(
+            output is not None
+            and output.exists()
+            and tool not in self._active
+            and self.jobs.accepting
+        )
+        page.cancel_button.setEnabled(tool in self._active)
+        inspected = (
+            self._inspection is not None
+            if tool is Tool.BUNDLE
+            else self._skeleton is not None
+            if tool is Tool.SKELETON
+            else self._atlas is not None
+        )
         page.convert_button.setEnabled(
             source is not None
+            and inspected
             and output is not None
             and authorized
             and extension_matches
-            and not self._active.get(tool)
+            and tool not in self._active
             and not unresolved
+            and self.jobs.accepting
         )
 
     def _convert(self, tool: Tool) -> None:
         page = self.tool_pages[tool]
         source = self._source.get(tool)
         output = self._outputs.get(tool)
-        if source is None or output is None:
+        if source is None or output is None or tool in self._active or not self.jobs.accepting:
+            return
+        inspected = (
+            self._inspection is not None
+            if tool is Tool.BUNDLE
+            else self._skeleton is not None
+            if tool is Tool.SKELETON
+            else self._atlas is not None
+        )
+        if not inspected:
+            self._show_problem("SOURCE_NOT_INSPECTED", "Inspect a valid source before conversion.")
             return
         target = page.target.currentText()
         if tool is Tool.BUNDLE:
@@ -571,7 +642,7 @@ class MainWindow(QMainWindow):
                 selected,
                 self._bundle_mappings,
                 PackageContainer.FOLDER
-                if cast(str, page.format.currentData()) == PackageContainer.FOLDER.value
+                if page.format.currentText().lower() == PackageContainer.FOLDER.value
                 else PackageContainer.ZIP,
                 SkeletonFormat.JSON,
                 page.experimental.isChecked(),
@@ -601,16 +672,24 @@ class MainWindow(QMainWindow):
                 page.source_risk.isChecked(),
             )
         elif tool is Tool.ATLAS:
-            if not atlas_route_exists(self._atlas_version or "", target):
+            if self._atlas_version is None:
+                self._show_problem(
+                    "ATLAS_SOURCE_VERSION_REQUIRED",
+                    "Choose the source patch exported by Spine.",
+                )
+                return
+            if target not in self.services.atlas_targets(self._atlas_version):
                 self._show_problem(
                     "ATLAS_ROUTE_UNAVAILABLE",
                     "The Atlas backend has no exact migration edge for this source and target.",
                 )
                 return
-            if self._atlas_version is None:
+            capability = self.services.atlas_capability(self._atlas_version, target)
+            if not page.experimental.isChecked() and not capability.qualification.qualified:
                 self._show_problem(
-                    "ATLAS_SOURCE_VERSION_REQUIRED",
-                    "Choose the source patch exported by Spine.",
+                    "UNQUALIFIED_ROUTE",
+                    "This atlas route has no end-to-end qualification evidence. Authorize "
+                    "experimental structural conversion to continue.",
                 )
                 return
             request = AtlasConversionJob(
@@ -623,15 +702,11 @@ class MainWindow(QMainWindow):
             )
         else:
             assert_never(tool)
-        try:
-            submitted = self.jobs.submit(request)
-            self._active[tool] = submitted
-            self._job_tools[submitted] = tool
+        submitted = self._submit_job(tool, request)
+        if submitted is not None:
             page.cancel_button.setEnabled(True)
             self._refresh_controls(tool)
             self.status.setText(f"{tool.value}: conversion queued")
-        except Exception as exc:
-            self._show_problem("JOB_SUBMISSION", str(exc))
 
     def _cancel(self, tool: Tool) -> None:
         job_id = self._active.get(tool)
@@ -639,11 +714,13 @@ class MainWindow(QMainWindow):
             self.jobs.cancel(job_id)
 
     def _validate(self, tool: Tool) -> None:
+        if tool in self._active:
+            self._show_problem("JOB_ACTIVE", "Wait for the current job to finish first.")
+            return
         path = self._outputs.get(tool)
         if path is None or not path.exists():
             self._show_problem("OUTPUT_MISSING", "The selected output does not exist.")
             return
-        self._generation[tool] += 1
         job_id = uuid4()
         if tool is Tool.BUNDLE:
             request: JobRequest = BundleInspectionJob(job_id, path, DependencyMappings(), True)
@@ -651,15 +728,9 @@ class MainWindow(QMainWindow):
             request = SkeletonInspectionJob(job_id, path, True)
         else:
             request = AtlasInspectionJob(job_id, path, True)
-        self._request_generation[job_id] = (tool, self._generation[tool])
-        self._requests[job_id] = request
-        try:
-            submitted = self.jobs.submit(request)
-            self._active[tool] = submitted
-            self._job_tools[submitted] = tool
+        submitted = self._submit_job(tool, request)
+        if submitted is not None:
             self.status.setText("Validating output in background…")
-        except Exception as exc:
-            self._show_problem("OUTPUT_VALIDATION_FAILED", str(exc))
 
     def _open_output(self, tool: Tool) -> None:
         path = self._outputs.get(tool)
@@ -675,13 +746,13 @@ class MainWindow(QMainWindow):
         tool = self._job_tools.pop(result.job_id, None)
         if tool is None:
             return
-        validation_result = self._is_output_validation(result.job_id)
+        request = self._requests.pop(result.job_id, None)
+        generation_row = self._request_generation.pop(result.job_id, None)
+        validation_result = self._is_validation_request(request)
         if self._active.get(tool) == result.job_id:
             del self._active[tool]
-        generation_row = self._request_generation.get(result.job_id)
         if generation_row is not None and generation_row[1] != self._generation[tool]:
-            self._requests.pop(result.job_id, None)
-            self._request_generation.pop(result.job_id, None)
+            self._close_if_idle()
             return
         page = self.tool_pages[tool]
         page.cancel_button.setEnabled(False)
@@ -690,6 +761,8 @@ class MainWindow(QMainWindow):
             if validation_result:
                 self.status.setText("Output validation passed")
                 self._show_problem("VALIDATION_PASSED", f"Validated {self._outputs.get(tool, '')}")
+                self._refresh_controls(tool)
+                self._close_if_idle()
                 return
             self._inspection = value.inspection
             self._populate_bundle(value.inspection)
@@ -697,6 +770,8 @@ class MainWindow(QMainWindow):
             if validation_result:
                 self.status.setText("Output validation passed")
                 self._show_problem("VALIDATION_PASSED", f"Validated {self._outputs.get(tool, '')}")
+                self._refresh_controls(tool)
+                self._close_if_idle()
                 return
             self._skeleton = value.skeleton
             self._skeleton_capabilities = value.capabilities
@@ -705,6 +780,8 @@ class MainWindow(QMainWindow):
             if validation_result:
                 self.status.setText("Output validation passed")
                 self._show_problem("VALIDATION_PASSED", f"Validated {self._outputs.get(tool, '')}")
+                self._refresh_controls(tool)
+                self._close_if_idle()
                 return
             self._atlas = value.atlas
             self._populate_atlas(value.atlas, self._source[tool])
@@ -720,34 +797,31 @@ class MainWindow(QMainWindow):
             self.status.setText(f"Atlas published: {value.destination}")
             page.open_output_button.setEnabled(True)
             page.validate_button.setEnabled(True)
-        self._requests.pop(result.job_id, None)
-        self._request_generation.pop(result.job_id, None)
         page.intake.hint.setText(f"Source: {self._source.get(tool, '')}")
         self._refresh_controls(tool)
-        if self._closing and self.jobs.active_count == 0:
-            self.close()
+        self._close_if_idle()
 
     @Slot(JobFailure)
     def _job_failed(self, failure: JobFailure) -> None:
         tool = self._job_tools.pop(failure.job_id, None)
         if tool is None:
             return
-        generation_row = self._request_generation.get(failure.job_id)
+        request = self._requests.pop(failure.job_id, None)
+        generation_row = self._request_generation.pop(failure.job_id, None)
         if self._active.get(tool) == failure.job_id:
             del self._active[tool]
         if generation_row is not None and generation_row[1] != self._generation[tool]:
-            self._requests.pop(failure.job_id, None)
-            self._request_generation.pop(failure.job_id, None)
+            self.problems.appendPlainText(
+                f"Earlier {tool.value} job {failure.job_id}: {failure.code}: {failure.message}"
+            )
+            self._close_if_idle()
             return
-        request = self._requests.pop(failure.job_id, None)
-        self._request_generation.pop(failure.job_id, None)
         self.tool_pages[tool].cancel_button.setEnabled(False)
         self.status.setText("Job cancelled" if failure.cancelled else "Job failed")
         code = "OUTPUT_VALIDATION_FAILED" if self._is_validation_request(request) else failure.code
         self._show_problem(code, failure.message)
         self._refresh_controls(tool)
-        if self._closing and self.jobs.active_count == 0:
-            self.close()
+        self._close_if_idle()
 
     @Slot(JobProgress)
     def _job_progress(self, progress: JobProgress) -> None:
@@ -760,9 +834,14 @@ class MainWindow(QMainWindow):
         if state is JobState.CANCELLATION_REQUESTED:
             self.status.setText("Cancellation requested; waiting for a safe backend boundary")
 
+    @Slot(UUID)
+    def _job_cleaned(self, _job_id: UUID) -> None:
+        self._close_if_idle()
+
     def _populate_bundle(self, inspection: BundleInspection) -> None:
         page = self.tool_pages[Tool.BUNDLE]
         page.tree.clear()
+        self.problems.clear()
         for bundle in inspection.manifest.bundles:
             item = QTreeWidgetItem(
                 [
@@ -869,9 +948,9 @@ class MainWindow(QMainWindow):
         )
         page.target.blockSignals(True)
         page.target.clear()
-        selected_version = cast(str, page.version_policy.currentData())
+        selected_version = page.version_policy.currentText()
         self._atlas_version = (
-            selected_version if isinstance(selected_version, str) and selected_version else None
+            selected_version if selected_version in self.services.atlas_source_versions() else None
         )
         if self._atlas_version is not None:
             page.target.addItems(list(self.services.atlas_targets(self._atlas_version)))
@@ -959,21 +1038,26 @@ class MainWindow(QMainWindow):
             request = SkeletonInspectionJob(uuid4(), source)
         else:
             request = AtlasInspectionJob(uuid4(), source)
-        self._request_generation[request.job_id] = (tool, generation)
-        self._requests[request.job_id] = request
+        self._submit_job(tool, request, generation)
+
+    def _submit_job(
+        self, tool: Tool, request: JobRequest, generation: int | None = None
+    ) -> UUID | None:
         try:
-            submitted = self.jobs.submit(request)
-            self._active[tool] = submitted
-            self._job_tools[submitted] = tool
-        except Exception as exc:
+            self.jobs.submit(request)
+        except (OSError, RuntimeError, ValueError) as exc:
             self._show_problem("JOB_SUBMISSION", str(exc))
-
-    def _request_for(self, job_id: UUID) -> JobRequest | None:
-        return self._requests.get(job_id)
-
-    def _is_output_validation(self, job_id: UUID) -> bool:
-        request = self._request_for(job_id)
-        return self._is_validation_request(request)
+            self._refresh_controls(tool)
+            return None
+        self._active[tool] = request.job_id
+        self._job_tools[request.job_id] = tool
+        self._requests[request.job_id] = request
+        self._request_generation[request.job_id] = (
+            tool,
+            self._generation[tool] if generation is None else generation,
+        )
+        self._refresh_controls(tool)
+        return request.job_id
 
     @staticmethod
     def _is_validation_request(request: JobRequest | None) -> bool:
@@ -1019,6 +1103,10 @@ class MainWindow(QMainWindow):
 
     def _show_problem(self, code: str, message: str) -> None:
         self.problems.setPlainText(f"{code}: {message}")
+
+    def _close_if_idle(self) -> None:
+        if self._closing and self.jobs.active_count == 0:
+            self.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.jobs.stop_accepting()

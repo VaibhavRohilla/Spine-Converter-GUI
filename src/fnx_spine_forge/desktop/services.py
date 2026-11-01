@@ -66,22 +66,18 @@ class DesktopServices:
         progress: Callable[[ProgressEvent], None] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> BundleResult:
-        return self.bundles.convert_bundle(
-            request, progress=progress, cancellation=cancellation
-        )
+        return self.bundles.convert_bundle(request, progress=progress, cancellation=cancellation)
 
     def inspect_skeleton(self, source: Path) -> CanonicalSkeleton:
         return self.skeletons.read(source)
 
     def skeleton_capabilities(self, source: CanonicalSkeleton) -> tuple[ConversionCapability, ...]:
         capabilities: list[ConversionCapability] = []
+        features = inspect_features(source.semantic, source.document)
         for target in sorted(SUPPORTED_PATCH_VERSIONS):
             if target == source.version:
                 continue
-            features = inspect_features(source.semantic, source.document)
-            result = self.skeletons.planner.plan(
-                source.version, target, source_features=features
-            )
+            result = self.skeletons.planner.plan(source.version, target, source_features=features)
             qualification = result.qualification
             if qualification is not None:
                 capabilities.append(
@@ -140,9 +136,9 @@ class DesktopServices:
         if source.suffix.lower() == ".skel":
             source_bytes = source.read_bytes()
             source_version = registry.probe(source_bytes)
-            document = registry.codec(
-                source_version, experimental=experimental
-            ).decode(source_bytes)
+            document = registry.codec(source_version, experimental=experimental).decode(
+                source_bytes
+            )
             canonical = self.skeletons.read(encode_json(document))
         else:
             canonical = self.skeletons.read(source)
@@ -152,10 +148,12 @@ class DesktopServices:
             source_version = canonical.version
         else:
             result = SkeletonConverter(experimental_structural=experimental).convert(
-                encode_json(canonical.document), target,
+                encode_json(canonical.document),
+                target,
                 source_risk_policy=(
                     SourceRiskPolicy.ALLOW_WITH_DIAGNOSTIC
-                    if allow_source_risk else SourceRiskPolicy.REJECT_KNOWN_ISSUES
+                    if allow_source_risk
+                    else SourceRiskPolicy.REJECT_KNOWN_ISSUES
                 ),
             )
             if result.output is None:
@@ -234,8 +232,11 @@ class DesktopServices:
         if target == source.version:
             formats = [SkeletonFormat.JSON]
             capability = next(
-                (item for item in BinaryCodecRegistry().capabilities()
-                 if item.version == target and item.encode and item.semantically_qualified),
+                (
+                    item
+                    for item in BinaryCodecRegistry().capabilities()
+                    if item.version == target and item.encode and item.semantically_qualified
+                ),
                 None,
             )
             if capability is not None:
@@ -246,9 +247,7 @@ class DesktopServices:
             return ()
         formats = [SkeletonFormat.JSON]
         try:
-            if BinaryCodecRegistry().codec(
-                target, experimental=experimental
-            ).capability.encode:
+            if BinaryCodecRegistry().codec(target, experimental=experimental).capability.encode:
                 formats.append(SkeletonFormat.BINARY)
         except ValueError:
             pass
@@ -280,8 +279,3 @@ class DesktopServices:
                 else SourceRiskPolicy.REJECT_KNOWN_ISSUES
             ),
         )
-
-
-def atlas_route_exists(source: str, target: str) -> bool:
-    """Expose exact route existence without embedding route lists in widgets."""
-    return (source, target) in EXACT_ROUTE_PAIRS

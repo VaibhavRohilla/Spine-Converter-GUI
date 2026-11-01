@@ -177,12 +177,13 @@ class JobFailure:
 
 
 @dataclass(frozen=True, slots=True)
-class JobProgress:
-    job_id: UUID
-    event: ProgressEvent
-
-
-@dataclass(frozen=True, slots=True)
 class ActiveJob:
     request: JobRequest
     state: JobState
+    failure: JobFailure | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JobProgress:
+    job_id: UUID
+    event: ProgressEvent
