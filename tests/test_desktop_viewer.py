@@ -16,6 +16,7 @@ from fnx_spine_forge.desktop.contracts import Tool
 from fnx_spine_forge.desktop.viewer_page import (
     AssetSelection,
     SpineViewerPage,
+    _matches_disposal,
     _publish_capture_pair,
 )
 from fnx_spine_forge.desktop.window import MainWindow
@@ -50,11 +51,22 @@ def test_capture_pair_publishes_both_files_exclusively(tmp_path: Path) -> None:
     assert sidecar.read_bytes() == b"metadata"
 
 
+def test_disposal_ack_requires_matching_request_and_session() -> None:
+    reply = {"requestId": "dispose-1", "sessionId": "session-1", "success": True}
+
+    assert _matches_disposal(reply, "dispose-1", "session-1")
+    assert not _matches_disposal(reply, "capture-1", "session-1")
+    assert not _matches_disposal(reply, "dispose-1", "session-2")
+    assert not _matches_disposal(reply, None, "session-1")
+
+
 @pytest.mark.skipif(
     os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
     reason="requires a graphical Qt WebEngine session",
 )
-def test_desktop_host_loads_official_runtime_plays_and_captures() -> None:
+def test_desktop_host_loads_official_runtime_plays_and_captures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     app = QApplication.instance() or QApplication([])
     page = SpineViewerPage()
     page.resize(1280, 800)
@@ -104,6 +116,19 @@ def test_desktop_host_loads_official_runtime_plays_and_captures() -> None:
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
     assert len(png) > 1000
 
+    image_path = tmp_path / "frame.png"
+    sidecar = tmp_path / "frame.capture.json"
+    sidecar.write_text("preserve", encoding="utf-8")
+
+    def choose_existing_pair(*_args: object) -> tuple[str, str]:
+        return str(image_path), "PNG image (*.png)"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose_existing_pair)
+    page._save_capture(capture, None)
+    assert not image_path.exists()
+    assert sidecar.read_text(encoding="utf-8") == "preserve"
+    assert "FRAME_CAPTURE_FAILED" in page.status.text()
+
     released = QEventLoop()
     page.shutdownFinished.connect(released.quit)
     page.shutdown()
@@ -126,6 +151,35 @@ def test_desktop_host_selects_each_additional_official_runtime(family: str) -> N
     wait_for_ready(app, page)
     assert f"official {family}@" in page.runtime.text(), page.runtime.text()
     assert page.animations.count() > 0
+    shutdown_page(app, page)
+
+
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_rapid_reload_cancels_capture_and_disposes_exact_session() -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    page.resize(1100, 700)
+    page.show()
+    page.load_selection(Path("viewer/fixtures/4.2"), "spineboy-pro.json")
+    wait_for_ready(app, page)
+    replies: list[tuple[object, str | None]] = []
+
+    page._command(
+        Command.CAPTURE_FRAME,
+        {},
+        lambda result, error: replies.append((result, error)),
+    )
+    assert page._waiting is not None
+    page.load_selection(Path("viewer/fixtures/3.8"), "spineboy-pro.json")
+    wait_for_ready(app, page)
+
+    assert "official 3.8@" in page.runtime.text()
+    assert page._server is not None
+    assert page._disposing_server is None
+    assert replies == [(None, "Viewer session replaced")]
     shutdown_page(app, page)
 
 

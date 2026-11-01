@@ -165,7 +165,6 @@ class SpineViewerPage(QWidget):
         self._pool = QThreadPool(self)
         self._signals = _WorkSignals(self)
         self._signals.completed.connect(self._prepared)
-        self._pending: AssetSelection | None = None
         self._pending_asset: ViewerAssetSet | None = None
         self._pending_assets: tuple[ViewerAssetSet, ...] | None = None
         self._load_generation = 0
@@ -181,12 +180,13 @@ class SpineViewerPage(QWidget):
         self._inspector_snapshot: str | None = None
         self._waiting: Callable[[JSONDocument | None, str | None], None] | None = None
         self._waiting_request_id: str | None = None
-        self._waiting_generation: int | None = None
         self._command_timeout: QTimer | None = None
         self._command_queue: list[
             tuple[Command, JSONDocument, Callable[[JSONDocument | None, str | None], None]]
         ] = []
         self._disposing_server: ViewerServer | None = None
+        self._dispose_request_id: str | None = None
+        self._dispose_session_id: str | None = None
         self._dispose_poll_count = 0
         self._shutting_down = False
         self._shutdown_released = False
@@ -429,7 +429,6 @@ class SpineViewerPage(QWidget):
         if isinstance(source, Path) and source.is_dir():
             self.source.setText(str(source))
         self.skeleton_name.setText(bundle_id)
-        self._pending = selection
         self._pending_asset = None
         self._pending_assets = None
         self.load_button.setEnabled(False)
@@ -653,7 +652,6 @@ class SpineViewerPage(QWidget):
         self._waiting = callback
         self._waiting_request_id = request_id
         generation = self._load_generation
-        self._waiting_generation = generation
         self._waiting_submission: tuple[str, int] | None = (request_id, generation)
         timeout = QTimer(self)
         timeout.setSingleShot(True)
@@ -725,7 +723,6 @@ class SpineViewerPage(QWidget):
     def _finish_wait(self, result: JSONDocument | None, error: str | None) -> None:
         callback, self._waiting = self._waiting, None
         self._waiting_request_id = None
-        self._waiting_generation = None
         self._waiting_submission = None
         if self._command_timeout is not None:
             self._command_timeout.stop()
@@ -1044,18 +1041,21 @@ class SpineViewerPage(QWidget):
                 else:
                     self._launch_pending_asset()
                 return
+            request_id = f"desktop-dispose-{token_urlsafe(5)}"
             request = ViewerRequest.decode(
                 encode_json(
                     {
                         "protocolVersion": 1,
                         "sessionId": old_session,
-                        "requestId": f"desktop-dispose-{token_urlsafe(5)}",
+                        "requestId": request_id,
                         "command": Command.DISPOSE.value,
                         "payload": {},
                     }
                 ).decode("utf-8")
             )
             self._disposing_server = old_server
+            self._dispose_request_id = request_id
+            self._dispose_session_id = old_session
             self._dispose_poll_count = 0
             encoded = json.dumps(json.dumps(request.to_dict(), separators=(",", ":")))
             self.page.runJavaScript(
@@ -1144,10 +1144,11 @@ class SpineViewerPage(QWidget):
             return
         try:
             replies = self._decode_array(value, "B4 disposal reply")
-            if replies:
-                reply = require_json_object(replies[0], "B4 disposal reply")
-                self._finish_disposal(reply.get("success") is True)
-                return
+            for item in replies:
+                reply = require_json_object(item, "B4 disposal reply")
+                if _matches_disposal(reply, self._dispose_request_id, self._dispose_session_id):
+                    self._finish_disposal(reply.get("success") is True)
+                    return
         except ValueError:
             self._finish_disposal(False)
             return
@@ -1159,6 +1160,8 @@ class SpineViewerPage(QWidget):
 
     def _finish_disposal(self, acknowledged: bool) -> None:
         server, self._disposing_server = self._disposing_server, None
+        self._dispose_request_id = None
+        self._dispose_session_id = None
         if server is not None:
             if not acknowledged:
                 self.diagnostics.append(
@@ -1229,13 +1232,14 @@ class SpineViewerPage(QWidget):
             self._command_timeout.stop()
             self._command_timeout.deleteLater()
             self._command_timeout = None
-        callback, self._waiting = self._waiting, None
+        callbacks = [self._waiting] if self._waiting is not None else []
+        callbacks.extend(callback for _command, _payload, callback in self._command_queue)
+        self._waiting = None
         self._waiting_request_id = None
-        self._waiting_generation = None
         self._waiting_submission = None
         self._command_queue.clear()
-        if callback is not None:
-            QTimer.singleShot(0, lambda: callback(None, reason))
+        for callback in callbacks:
+            callback(None, reason)
 
 
 def _publish_capture_pair(
@@ -1286,3 +1290,14 @@ def _publish_capture_pair(
 
 def _reserve_exclusive(path: Path) -> int:
     return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+
+def _matches_disposal(
+    reply: JSONDocument, request_id: str | None, session_id: str | None
+) -> bool:
+    return (
+        request_id is not None
+        and session_id is not None
+        and reply.get("requestId") == request_id
+        and reply.get("sessionId") == session_id
+    )
