@@ -25,7 +25,7 @@ dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.13", "build>=1.2", "Pillow==12.3.0"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-fnx_spine_forge = ["py.typed", "conversion/*.mjs", "conversion/*.json", "viewer/*.json"]
+fnx_spine_forge = ["py.typed", "conversion/*.mjs", "conversion/*.json", "viewer/*.json", "viewer/web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

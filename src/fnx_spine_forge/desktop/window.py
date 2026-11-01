@@ -7,14 +7,22 @@ from pathlib import Path
 from typing import assert_never
 from uuid import UUID, uuid4
 
-from PySide6.QtCore import Qt, Signal, Slot
-from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QKeySequence,
+    QResizeEvent,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -62,10 +70,10 @@ from .contracts import (
 from .jobs import JobController
 from .services import ConversionCapability, DesktopServices
 from .settings import ApplicationSettings
+from .viewer_page import SpineViewerPage
 
 _STYLE = """
-QWidget { background:#171a1f; color:#e4e7eb; font-family:'Arial','Segoe UI',sans-serif;
-          font-size:13px; }
+QWidget { background:#171a1f; color:#e4e7eb; font-size:13px; }
 QFrame#topbar, QFrame#sidebar, QFrame#inspector, QFrame#bottom { background:#20242a; }
 QLabel#brand {font-size:16px;font-weight:700;color:#f4f6f8} QLabel#muted {color:#a1a9b4}
 QLabel#title {font-size:20px;font-weight:650;color:#f3f5f7}
@@ -173,11 +181,13 @@ class ToolPage(QWidget):
         self.convert_button.setObjectName("primary")
         self.cancel_button = QPushButton("Cancel")
         self.open_output_button = QPushButton("Open output location")
+        self.open_viewer_button = QPushButton("Open in Spine Viewer")
         for button in (
             self.validate_button,
             self.convert_button,
             self.cancel_button,
             self.open_output_button,
+            self.open_viewer_button,
         ):
             buttons.addWidget(button)
         buttons.addStretch(1)
@@ -190,6 +200,7 @@ class ToolPage(QWidget):
         self.convert_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
         self.open_output_button.setEnabled(False)
+        self.open_viewer_button.setEnabled(False)
         self.mapping_controls = QFrame()
         self.mapping_layout = QVBoxLayout(self.mapping_controls)
         self.mapping_controls.setVisible(False)
@@ -220,6 +231,9 @@ class MainWindow(QMainWindow):
         self._bundle_mappings = DependencyMappings()
         self._generation: dict[Tool, int] = {tool: 0 for tool in Tool}
         self._closing = False
+        self._viewer_shutdown_complete = False
+        self._last_bundle_result: tuple[str, ...] = ()
+        self._last_bundle_selection: str | None = None
         self._request_generation: dict[UUID, tuple[Tool, int]] = {}
         self._requests: dict[UUID, JobRequest] = {}
         self.setWindowTitle("FNX Spine Forge")
@@ -232,6 +246,7 @@ class MainWindow(QMainWindow):
         self.jobs.progress.connect(self._job_progress)
         self.jobs.state_changed.connect(self._job_state)
         self.jobs.cleaned.connect(self._job_cleaned)
+        self.viewer_page.shutdownFinished.connect(self._viewer_shutdown_finished)
 
     def _build(self) -> None:
         root = QWidget()
@@ -251,6 +266,7 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         self.navigation = QListWidget()
         self.navigation.setMaximumWidth(205)
+        self.navigation.setMinimumWidth(170)
         self.pages = QStackedWidget()
         self.tool_pages: dict[Tool, ToolPage] = {}
         for tool in Tool:
@@ -258,6 +274,8 @@ class MainWindow(QMainWindow):
             page = ToolPage(tool)
             self.tool_pages[tool] = page
             self.pages.addWidget(page)
+        self.viewer_page = SpineViewerPage()
+        self.pages.addWidget(self.viewer_page)
         self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.navigation.setCurrentRow(0)
         body.addWidget(self.navigation)
@@ -265,6 +283,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(body, 1)
         inspector = QFrame()
         inspector.setObjectName("inspector")
+        self._app_inspector = inspector
         inspector_layout = QVBoxLayout(inspector)
         self.inspector_title = QLabel("INSPECTOR")
         self.inspector_title.setWordWrap(True)
@@ -304,6 +323,9 @@ class MainWindow(QMainWindow):
             page.cancel_button.clicked.connect(self._button_callback(self._cancel, tool))
             page.validate_button.clicked.connect(self._button_callback(self._validate, tool))
             page.open_output_button.clicked.connect(self._button_callback(self._open_output, tool))
+            page.open_viewer_button.clicked.connect(
+                self._button_callback(self._open_in_viewer, tool)
+            )
             page.tree.itemSelectionChanged.connect(self._selection_callback(tool))
             page.version_policy.currentTextChanged.connect(self._atlas_source_callback)
         for index, tool in enumerate(Tool):
@@ -311,10 +333,19 @@ class MainWindow(QMainWindow):
             action.setShortcut(QKeySequence(f"Ctrl+{index + 1}"))
             action.triggered.connect(self._navigate_callback(index))
             self.addAction(action)
+        self.navigation.addItem(QListWidgetItem("Spine Viewer"))
+        viewer_action = QAction("Spine Viewer", self)
+        viewer_action.setShortcut(QKeySequence("Ctrl+4"))
+        viewer_action.triggered.connect(self._navigate_callback(len(Tool)))
+        self.addAction(viewer_action)
         open_action = QAction("Open source", self)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
         open_action.triggered.connect(self._button_callback(self._open, Tool.BUNDLE))
         self.addAction(open_action)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._app_inspector.setVisible(event.size().width() >= 1200)
 
     def _button_callback(
         self, callback: Callable[[Tool], None], tool: Tool
@@ -420,6 +451,10 @@ class MainWindow(QMainWindow):
     def _reset_inspection(self, tool: Tool) -> None:
         page = self.tool_pages[tool]
         page.convert_button.setEnabled(False)
+        page.open_viewer_button.setEnabled(False)
+        if tool is Tool.BUNDLE:
+            self._last_bundle_result = ()
+            self._last_bundle_selection = None
         if tool is Tool.BUNDLE:
             self._inspection = None
             self._bundle_mappings = DependencyMappings()
@@ -460,6 +495,7 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getSaveFileName(self, "Choose output", f"converted{suffix}")
         if path:
             self._outputs[tool] = Path(path)
+            page.open_viewer_button.setEnabled(False)
             page.destination.setText(path)
             page.destination.setToolTip(path)
             page.validate_button.setEnabled(True)
@@ -741,6 +777,55 @@ class MainWindow(QMainWindow):
             location = path if path.is_dir() else path.parent
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(location)))
 
+    def _open_in_viewer(self, tool: Tool) -> None:
+        output = self._outputs.get(tool)
+        if output is None or not output.exists():
+            self._show_problem(
+                "VIEWER_HANDOFF_UNAVAILABLE", "A successfully published output is required."
+            )
+            return
+        bundle_id: str | None = None
+        source: Path = output
+        if tool is Tool.BUNDLE:
+            if output.is_dir():
+                report = self._last_bundle_result
+                choices = list(report) if report else []
+                if len(choices) == 1:
+                    bundle_id = choices[0]
+                elif choices:
+                    selected, accepted = QInputDialog.getItem(
+                        self, "Select logical bundle", "Bundle to preview", choices, 0, False
+                    )
+                    if accepted:
+                        bundle_id = selected
+                else:
+                    self._show_problem(
+                        "VIEWER_HANDOFF_UNAVAILABLE",
+                        "No authoritative converted bundle identity is available.",
+                    )
+                    return
+            else:
+                bundle_id = self._last_bundle_selection
+        elif tool is Tool.SKELETON:
+            bundle_id = output.name
+            source = output.parent
+        else:
+            source = output.parent
+            candidates, _ = QFileDialog.getOpenFileName(
+                self, "Select associated skeleton", str(source), "Spine skeletons (*.json *.skel)"
+            )
+            if candidates:
+                bundle_id = Path(candidates).name
+        if bundle_id is None:
+            self._show_problem(
+                "VIEWER_DEPENDENCY_REQUIRED",
+                "Choose a complete skeleton asset set. An atlas alone does not contain "
+                "a skeleton or animation.",
+            )
+            return
+        self.viewer_page.load_selection(source, bundle_id)
+        self.navigation.setCurrentRow(len(Tool))
+
     @Slot(JobResult)
     def _job_finished(self, result: JobResult) -> None:
         tool = self._job_tools.pop(result.job_id, None)
@@ -788,14 +873,21 @@ class MainWindow(QMainWindow):
         elif isinstance(value, SkeletonConversionResult):
             self.status.setText(f"Conversion published: {value.destination}")
             page.open_output_button.setEnabled(True)
+            page.open_viewer_button.setEnabled(True)
             page.validate_button.setEnabled(True)
         elif isinstance(value, BundleConversionResult):
             self.status.setText(f"Bundle published: {value.destination}")
             page.open_output_button.setEnabled(True)
+            page.open_viewer_button.setEnabled(True)
+            self._last_bundle_result = tuple(value.bundle.report.selected_bundle_ids)
+            self._last_bundle_selection = (
+                self._last_bundle_result[0] if len(self._last_bundle_result) == 1 else None
+            )
             page.validate_button.setEnabled(True)
         elif isinstance(value, AtlasConversionResult):
             self.status.setText(f"Atlas published: {value.destination}")
             page.open_output_button.setEnabled(True)
+            page.open_viewer_button.setEnabled(True)
             page.validate_button.setEnabled(True)
         page.intake.hint.setText(f"Source: {self._source.get(tool, '')}")
         self._refresh_controls(tool)
@@ -1108,12 +1200,28 @@ class MainWindow(QMainWindow):
         if self._closing and self.jobs.active_count == 0:
             self.close()
 
+    @Slot()
+    def _viewer_shutdown_finished(self) -> None:
+        self._viewer_shutdown_complete = True
+        if self._closing:
+            QTimer.singleShot(0, self._close_if_idle)
+
     def closeEvent(self, event: QCloseEvent) -> None:
         self.jobs.stop_accepting()
         self.jobs.cancel_all()
         if self.jobs.active_count:
             self._closing = True
             self.status.setText("Shutdown pending: waiting for safe worker completion…")
+            event.ignore()
+            return
+        if not self._viewer_shutdown_complete:
+            self._closing = True
+            self.status.setText("Closing viewer session and releasing WebGL resources…")
+            if self.viewer_page.shutdown():
+                self._viewer_shutdown_complete = True
+                self.settings.set_window_size(self.size())
+                event.accept()
+                return
             event.ignore()
             return
         self.settings.set_window_size(self.size())

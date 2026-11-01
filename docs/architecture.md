@@ -125,3 +125,24 @@ screenshots and the retained offscreen renders are stored under
 observed after inspection and qualification; stale completions do not replace a
 new source selection. See `B5_A_REPORT.md` for the remaining exhaustive
 cross-variant source/fault and publication-race cases and the release decision.
+
+## Desktop Spine Viewer (B5-B partial)
+
+`desktop.viewer_page.SpineViewerPage` embeds the existing B4 viewer build in a
+Qt WebEngine view. `ViewerService` remains the only source/dependency admission
+owner; `RuntimeRegistry` selects the official runtime from the inspected export
+version; and `ViewerServer` retains its loopback capability URL, token,
+Host/Origin checks and immutable asset snapshot. A loaded HTML document is not
+treated as a loaded skeleton: native controls wait for B4 runtime state. Native
+commands use the existing `ViewerRequest` protocol through the B4 bridge and are
+serialized and correlated by session and request IDs. Browser payloads pass a
+recursive JSON validation boundary before entering Qt domain code.
+
+The desktop owns an off-record WebEngine profile, locked local-only page, local
+asset server and session lifecycle. Replacing a single viewer session sends B4
+DISPOSE and waits for its reply before serving the next snapshot. The existing
+B4 comparison host owns two-runtime capture and image/pose comparison. Runtime
+admission and B3 conversion qualification remain separate. The built B4 frontend,
+including the five official runtime adapters, is packaged with the Python wheel
+under `viewer/web`. Current implementation and acceptance gaps are in
+[`B5_B_REPORT.md`](B5_B_REPORT.md).

@@ -2,9 +2,9 @@
 
 ## Status
 
-**B5 PARTIAL — the three desktop converter workflows are integrated and verified; B5-A remains partial because exhaustive fault and publication-race coverage across all request variants is incomplete.**
+**B5 PARTIAL — the three converter workflows and the fourth-tool Spine Viewer are implemented. Native Qt playback, capture, comparison and converter handoffs are verified, while B5-B's exhaustive viewer lifecycle/failure and capture-collision matrix remains open. B5-A's exhaustive fault and publication-race matrix remains deferred to B5-C.**
 
-The three converter pages use the existing B1/B2/B3 services through `DesktopServices`. The B4 Viewer is not part of this batch. This report makes no desktop-release or native screenshot claim.
+The converter pages use the existing B1/B2/B3 services through `DesktopServices`. The Spine Viewer embeds the existing B4 official WebGL frontend through a local capability-protected server and an isolated Qt WebEngine profile. See `docs/B5_B_REPORT.md` for the exact partial decision and remaining gates. This report makes no B5-B completion or production-release claim.
 
 ## Desktop architecture
 
@@ -12,6 +12,7 @@ The three converter pages use the existing B1/B2/B3 services through `DesktopSer
 - `desktop.jobs` owns `QRunnable` workers, job cancellation events, normalized destination locks, bounded terminal history, Qt signals and worker cleanup.
 - `desktop.services` composes BundleService, SkeletonConverter, AtlasConverter, BinaryCodecRegistry and the existing exclusive atomic publisher. It does not implement another conversion engine.
 - `desktop.window` provides bundle dependency selection, skeleton format controls, explicit atlas source patch selection, diagnostics, validation and output-location actions.
+- `desktop.viewer_page` owns the B4 WebEngine host, typed command sequencing, runtime state, playback/camera/debug controls, pose and PNG capture, and entry into the B4 two-session comparison host.
 
 ## Qualification and publication boundaries
 
@@ -25,6 +26,6 @@ Standalone file publication runs a job-owned cancellation checkpoint immediately
 
 ## Verification and evidence
 
-Current verification results and limitations are recorded in `docs/B5_A_REPORT.md`. Offscreen screenshots are under `docs/evidence/B5_A/offscreen/`; native Cocoa screenshots are under `docs/evidence/B5_A/native/`. The B4 regression verifier passed, and generated timing changes to frozen B4 evidence were restored.
+Current B5-A verification results and limitations are recorded in `docs/B5_A_REPORT.md`. Offscreen screenshots are under `docs/evidence/B5_A/offscreen/`; native Cocoa screenshots are under `docs/evidence/B5_A/native/`. B5-B native viewer screenshots are under `docs/evidence/B5_B/native/`. The B4 regression verifier passes, and generated timing changes to frozen B4 evidence are restored.
 
-The fresh installed-wheel Qt smoke passed for all three workflows. Native Cocoa visual review passed at 1440×900 logical size; screenshots are 2880×1800 Retina captures. The six offscreen captures remain separately identified. B5-A remains partial for exhaustive cross-variant source immutability and publication-race evidence. The final hardening checkpoint and exact commit IDs are recorded in the delivery report after commit.
+The installed-wheel converter smoke passed for all three converter workflows. B5-B's source-tree Qt WebEngine playback/capture, five-runtime initialization, comparison and Bundle/Atlas handoff tests pass. The installed wheel also loads a real 4.2 skeleton, captures a PNG and disposes its WebEngine session. B5-B's remaining gates are listed in `docs/B5_B_REPORT.md`; the prior B5-A native screenshots remain under `docs/evidence/B5_A/native/` and are not B5-B evidence. Commit IDs are recorded after publication.

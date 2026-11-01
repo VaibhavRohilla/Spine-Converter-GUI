@@ -1,0 +1,455 @@
+"""Real Qt WebEngine acceptance for the desktop B4 host."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtWidgets import QApplication, QFileDialog
+
+from fnx_spine_forge.desktop.contracts import Tool
+from fnx_spine_forge.desktop.viewer_page import AssetSelection, SpineViewerPage
+from fnx_spine_forge.desktop.window import MainWindow
+from fnx_spine_forge.viewer.protocol import Command
+
+
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_desktop_host_loads_official_runtime_plays_and_captures() -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    page.resize(1280, 800)
+    page.show()
+    page.load_selection(Path("viewer/fixtures/4.2"), "spineboy-pro.json")
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(50)
+
+    def check_ready() -> None:
+        if page._ready or page.status.text().startswith("VIEWER_"):
+            loop.quit()
+
+    timer.timeout.connect(check_ready)
+    timer.start()
+    QTimer.singleShot(45_000, loop.quit)
+    loop.exec()
+    timer.stop()
+    assert page._ready, page.status.text()
+    assert "official 4.2@4.2.43" in page.runtime.text()
+    assert page.animations.count() > 0
+    assert page.skins.count() > 1
+
+    replies: list[tuple[object, str | None]] = []
+    page._command(
+        Command.SET_ANIMATION,
+        {"name": "walk", "mix": 0},
+        lambda result, error: replies.append((result, error)),
+    )
+    wait_for_reply(app, page, replies)
+    assert replies[-1][1] is None
+    page._command(Command.PLAY, {}, lambda result, error: replies.append((result, error)))
+    wait_for_reply(app, page, replies, len(replies) + 1)
+    assert replies[-1][1] is None
+    page._command(Command.PAUSE, {}, lambda result, error: replies.append((result, error)))
+    wait_for_reply(app, page, replies, len(replies) + 1)
+    assert replies[-1][1] is None
+
+    page._command(Command.CAPTURE_FRAME, {}, lambda result, error: replies.append((result, error)))
+    wait_for_reply(app, page, replies, len(replies) + 1)
+    capture, error = replies[-1]
+    assert error is None
+    assert isinstance(capture, dict)
+    data_url = capture.get("png")
+    assert isinstance(data_url, str) and data_url.startswith("data:image/png;base64,")
+    png = base64.b64decode(data_url.partition(",")[2], validate=True)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(png) > 1000
+
+    released = QEventLoop()
+    page.shutdownFinished.connect(released.quit)
+    page.shutdown()
+    QTimer.singleShot(5_000, released.quit)
+    released.exec()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("family", ("3.8", "4.0", "4.1", "4.3"))
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_desktop_host_selects_each_additional_official_runtime(family: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    page.resize(1100, 700)
+    page.show()
+    page.load_selection(Path("viewer/fixtures") / family, "spineboy-pro.json")
+    wait_for_ready(app, page)
+    assert f"official {family}@" in page.runtime.text(), page.runtime.text()
+    assert page.animations.count() > 0
+    shutdown_page(app, page)
+
+
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_desktop_comparison_uses_two_official_runtime_sessions() -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    page.resize(1440, 900)
+    page.show()
+    page.load_comparison(
+        (
+            AssetSelection(Path("viewer/fixtures/3.8"), "spineboy-pro.json"),
+            AssetSelection(Path("viewer/fixtures/4.2"), "spineboy-pro.json"),
+        )
+    )
+    state: list[str] = []
+    decoded: object = []
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(100)
+    timer.timeout.connect(
+        lambda: read_js(
+            page,
+            "JSON.stringify(Array.from(document.querySelectorAll('iframe')).map(frame=>"
+            "frame.contentWindow?.fnxViewer?.info() ?? null))",
+            state,
+        )
+    )
+    timer.start()
+    QTimer.singleShot(60_000, loop.quit)
+    while True:
+        QTimer.singleShot(100, loop.quit)
+        loop.exec()
+        if state:
+            try:
+                decoded = json.loads(state[-1])
+            except json.JSONDecodeError:
+                decoded = []
+            if (
+                isinstance(decoded, list)
+                and len(decoded) == 2
+                and all(isinstance(item, dict) and item.get("state") == "READY" for item in decoded)
+            ):
+                break
+        if page._server is None:
+            break
+    timer.stop()
+    assert len(decoded) == 2
+    assert decoded[0]["family"] == "3.8"
+    assert decoded[1]["family"] == "4.2"
+    layout: list[str] = []
+    read_js(
+        page,
+        "JSON.stringify(Array.from(document.querySelectorAll('#sessions iframe'))"
+        ".map(frame=>{const r=frame.getBoundingClientRect();return "
+        "{x:r.x,y:r.y,w:r.width,h:r.height}}))",
+        layout,
+    )
+    wait_for_value(
+        app,
+        page,
+        layout,
+        lambda value: isinstance(json.loads(value), list)
+        and len(json.loads(value)) == 2
+        and json.loads(value)[0]["w"] > 0
+        and json.loads(value)[1]["x"] > json.loads(value)[0]["x"]
+        and abs(json.loads(value)[1]["y"] - json.loads(value)[0]["y"]) < 2,
+    )
+
+    ready: list[str] = []
+    read_js(page, "document.querySelector('#comparison button')?.textContent ?? ''", ready)
+    wait_for_value(app, page, ready, lambda value: value == "Find shared animations")
+    output: list[str] = []
+    read_js(
+        page,
+        "(() => { document.querySelector('#comparison button')?.click(); return 'clicked'; })()",
+        output,
+    )
+    wait_for_value(app, page, output, lambda value: value == "clicked")
+    animations: list[str] = []
+    timer.start()
+    timer.timeout.connect(
+        lambda: read_js(
+            page,
+            "JSON.stringify({count:document.querySelector("
+            "'#comparison select[aria-label=\"Shared animation\"]')?.options.length ?? 0})",
+            animations,
+        )
+    )
+    wait_for_value(
+        app, page, animations, lambda value: '"count":' in value and '"count":0' not in value
+    )
+    timer.stop()
+    result: list[str] = []
+    read_js(
+        page,
+        "(() => { const b=[...document.querySelectorAll('#comparison button')]"
+        ".find(x=>x.textContent==='Capture pair and difference'); "
+        "b?.click(); return 'capturing'; })()",
+        result,
+    )
+    wait_for_value(app, page, result, lambda value: value == "capturing")
+    comparison: list[str] = []
+    timer.start()
+    timer.timeout.connect(
+        lambda: read_js(
+            page,
+            "document.querySelector('#comparison pre')?.textContent ?? ''",
+            comparison,
+        )
+    )
+    wait_for_value(
+        app,
+        page,
+        comparison,
+        lambda value: "FRAMES_CAPTURED_NOT_VISUALLY_VERIFIED" in value,
+        timeout_ms=30_000,
+    )
+    timer.stop()
+    assert "meanAbsoluteError" in comparison[-1]
+    shutdown_page(app, page)
+
+
+def test_desktop_admission_reports_missing_textures_and_rejects_unapproved_binary(
+    tmp_path: Path,
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    incomplete = tmp_path / "incomplete"
+    incomplete.mkdir()
+    (incomplete / "golden_ingot.json").write_bytes(
+        Path("tests/fixtures/spine38/golden_ingot.json").read_bytes()
+    )
+    (incomplete / "golden_ingot.atlas").write_bytes(
+        Path("tests/fixtures/spine38/golden_ingot.atlas").read_bytes()
+    )
+    page.load_selection(incomplete, "golden_ingot.json")
+    wait_for_status(app, page, "TEXTURE_MISSING")
+
+    unapproved = tmp_path / "unapproved"
+    unapproved.mkdir()
+    (unapproved / "generated.skel").write_bytes(b"FNX generated binary")
+    page.load_selection(unapproved, "generated.skel")
+    wait_for_status(app, page, "UNTRUSTED_BINARY_DISABLED")
+    assert page._server is None
+    assert "VIEWER_ADMISSION_FAILED" in page.status.text()
+    shutdown_page(app, page)
+
+
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_bundle_converter_published_archive_hands_off_to_real_viewer(
+    tmp_path: Path,
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.show()
+    source = Path("tests/fixtures/spine38").resolve()
+    window.navigation.setCurrentRow(list(Tool).index(Tool.BUNDLE))
+    window._load_source(Tool.BUNDLE, str(source))
+    wait_for_jobs(app, window)
+    assert window._inspection is not None
+    selected = next(
+        bundle
+        for bundle in window._inspection.manifest.bundles
+        if window._inspection.states[bundle.bundle_id].value == "READY"
+    )
+    page = window.tool_pages[Tool.BUNDLE]
+    item = next(
+        page.tree.topLevelItem(index)
+        for index in range(page.tree.topLevelItemCount())
+        if page.tree.topLevelItem(index).text(0) == selected.bundle_id
+    )
+    item.setSelected(True)
+    page.target.setCurrentText("3.8.99")
+    page.experimental.setChecked(True)
+    page.source_risk.setChecked(True)
+    output = tmp_path / "viewer-bundle.zip"
+    window._outputs[Tool.BUNDLE] = output
+    page.destination.setText(str(output))
+    window._convert(Tool.BUNDLE)
+    wait_for_jobs(app, window)
+    assert output.is_file() and page.open_viewer_button.isEnabled()
+    page.open_viewer_button.click()
+    wait_for_ready(app, window.viewer_page)
+    assert window.viewer_page._ready
+    shutdown_window(app, window)
+
+
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_atlas_converter_handoff_loads_selected_compatible_skeleton(
+    tmp_path: Path,
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    output_folder = tmp_path / "published-atlas-set"
+    output_folder.mkdir()
+    fixture = Path("tests/fixtures/spine38")
+    (output_folder / "golden_ingot.json").write_bytes(
+        (fixture / "golden_ingot.json").read_bytes()
+    )
+    (output_folder / "golden_ingot.png").write_bytes(
+        (fixture / "golden_ingot.png").read_bytes()
+    )
+    window = MainWindow()
+    window.show()
+    window.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+    window._load_source(Tool.ATLAS, str((fixture / "golden_ingot.atlas").resolve()))
+    wait_for_jobs(app, window)
+    atlas_page = window.tool_pages[Tool.ATLAS]
+    atlas_page.version_policy.setCurrentText("3.8.75")
+    atlas_page.target.setCurrentText("4.2.43")
+    atlas_page.experimental.setChecked(True)
+    atlas_output = output_folder / "golden_ingot.atlas"
+    window._outputs[Tool.ATLAS] = atlas_output
+    atlas_page.destination.setText(str(atlas_output))
+    window._convert(Tool.ATLAS)
+    wait_for_jobs(app, window)
+    assert atlas_output.is_file() and atlas_page.open_viewer_button.isEnabled()
+
+    skeleton_output = output_folder / "golden_ingot_42.json"
+    window.services.convert_skeleton(
+        output_folder / "golden_ingot.json",
+        "4.2.43",
+        skeleton_output,
+        experimental=True,
+        allow_source_risk=True,
+    )
+    original_dialog = QFileDialog.getOpenFileName
+    QFileDialog.getOpenFileName = lambda *args, **kwargs: (
+        str(skeleton_output),
+        "Spine skeletons (*.json *.skel)",
+    )
+    try:
+        atlas_page.open_viewer_button.click()
+    finally:
+        QFileDialog.getOpenFileName = original_dialog
+    wait_for_ready(app, window.viewer_page)
+    assert window.viewer_page._ready
+    assert "official 4.2@" in window.viewer_page.runtime.text()
+    shutdown_window(app, window)
+
+
+def wait_for_status(app: QApplication, page: SpineViewerPage, expected: str) -> None:
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(25)
+    timer.timeout.connect(lambda: loop.quit() if expected in page.status.text() else None)
+    timer.start()
+    QTimer.singleShot(10_000, loop.quit)
+    loop.exec()
+    timer.stop()
+    assert expected in page.status.text(), page.status.text()
+    app.processEvents()
+
+
+def wait_for_ready(app: QApplication, page: SpineViewerPage) -> None:
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(50)
+    timer.timeout.connect(
+        lambda: loop.quit()
+        if page._ready or page.status.text().startswith("VIEWER_")
+        else None
+    )
+    timer.start()
+    QTimer.singleShot(45_000, loop.quit)
+    loop.exec()
+    timer.stop()
+    assert page._ready, page.status.text()
+    app.processEvents()
+
+
+def wait_for_reply(
+    app: QApplication,
+    page: SpineViewerPage,
+    replies: list[tuple[object, str | None]],
+    expected: int = 1,
+) -> None:
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(25)
+    timer.timeout.connect(lambda: loop.quit() if len(replies) >= expected else None)
+    timer.start()
+    QTimer.singleShot(15_000, loop.quit)
+    loop.exec()
+    timer.stop()
+    assert len(replies) >= expected, (
+        f"pending={page._waiting!r}; status={page.status.text()}; "
+        f"diagnostics={page.diagnostics.toPlainText()}"
+    )
+    app.processEvents()
+
+
+def read_js(page: SpineViewerPage, script: str, values: list[str]) -> None:
+    page.page.runJavaScript(
+        script, lambda value: values.append(value) if isinstance(value, str) else None
+    )
+
+
+def wait_for_value(
+    app: QApplication,
+    page: SpineViewerPage,
+    values: list[str],
+    predicate: Callable[[str], bool],
+    timeout_ms: int = 15_000,
+) -> None:
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(50)
+    timer.timeout.connect(lambda: loop.quit() if values and predicate(values[-1]) else None)
+    timer.start()
+    QTimer.singleShot(timeout_ms, loop.quit)
+    loop.exec()
+    timer.stop()
+    assert values and predicate(values[-1])
+    app.processEvents()
+
+
+def shutdown_page(app: QApplication, page: SpineViewerPage) -> None:
+    loop = QEventLoop()
+    page.shutdownFinished.connect(loop.quit)
+    page.shutdown()
+    QTimer.singleShot(5_000, loop.quit)
+    loop.exec()
+    app.processEvents()
+
+
+def wait_for_jobs(app: QApplication, window: MainWindow) -> None:
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setInterval(20)
+    timer.timeout.connect(lambda: loop.quit() if window.jobs.active_count == 0 else None)
+    timer.start()
+    QTimer.singleShot(20_000, loop.quit)
+    loop.exec()
+    timer.stop()
+    app.processEvents()
+    assert window.jobs.active_count == 0
+
+
+def shutdown_window(app: QApplication, window: MainWindow) -> None:
+    if window.viewer_page._shutdown_complete:
+        window.close()
+        return
+    loop = QEventLoop()
+    window.viewer_page.shutdownFinished.connect(loop.quit)
+    window.close()
+    QTimer.singleShot(7_000, loop.quit)
+    loop.exec()
+    app.processEvents()
+    assert window.viewer_page._shutdown_complete

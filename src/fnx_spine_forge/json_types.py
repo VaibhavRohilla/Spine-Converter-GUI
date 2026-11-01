@@ -85,6 +85,23 @@ def decode_json_object(payload: bytes | str, context: str) -> JSONDocument:
         raise ValueError(f"{context} exceeds supported JSON nesting") from exc
 
 
+def decode_json_array(payload: str, context: str) -> list[JSONValue]:
+    """Decode an untrusted JSON array into recursively checked transport values."""
+    try:
+        decoded: object = json.loads(
+            payload, object_pairs_hook=_unique_object, parse_constant=_reject_constant
+        )
+        if not isinstance(decoded, list):
+            raise ValueError(f"{context} must be a JSON array")
+        result: list[JSONValue] = []
+        for item in decoded:
+            untrusted_item: object = item
+            result.append(_json_value(untrusted_item, context))
+        return result
+    except RecursionError as exc:
+        raise ValueError(f"{context} exceeds supported JSON nesting") from exc
+
+
 def encode_json(document: JSONDocument) -> bytes:
     """Canonical UTF-8 report/document encoding, with no Python object coercion."""
     return (
