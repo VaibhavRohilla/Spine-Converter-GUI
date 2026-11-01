@@ -108,18 +108,20 @@ come from typed backend diagnostic context and are reinspected with
 `DependencyMappings`.
 
 Standalone skeleton and atlas bytes are validated before the shared exclusive
-atomic publisher runs. Its optional `before_publish` callback is a
-backward-compatible cooperative cancellation checkpoint. A completed atomic
+atomic publisher runs. Its optional `before_publish` callback is a cooperative
+cancellation checkpoint used by desktop requests. A completed atomic
 publication is reported as success even if a later cancellation request arrives.
-The controller rejects duplicate normalized destinations and retains bounded
-terminal job state while releasing worker resources. Each job owns the
-thread-safe cancellation token passed into cooperative backend operations. Window
-close is deferred through terminal Qt signals rather than synchronously waiting
-in `closeEvent`.
+The controller rejects duplicate normalized destinations, limits accepted jobs
+to 12, uses at most three worker threads, retains the latest 40 typed terminal
+records and emits cleanup completion after releasing worker ownership. Each job
+owns the thread-safe cancellation token passed into cooperative backend
+operations. Window close rejects new submissions, requests cancellation and is
+deferred through Qt signals rather than synchronously waiting in `closeEvent`.
 
-B5-A acceptance has 19 Qt integration tests and an installed-wheel GUI workflow
-smoke for all three converters. Native Cocoa screenshots and the retained
-offscreen renders are stored under `docs/evidence/B5_A/`. A cancellation-after-
-inspection checkpoint ensures cancelled inspections do not report stale success
-or backend errors. See `B5_A_REPORT.md` for the remaining deterministic
-source/fault and publication-race cases and the release decision.
+B5-A acceptance has 28 Qt integration tests, 553 total Python tests, and a fresh
+installed-wheel GUI workflow smoke for all three converters. Native Cocoa
+screenshots and the retained offscreen renders are stored under
+`docs/evidence/B5_A/` with their provenance distinguished. Cancellation is
+observed after inspection and qualification; stale completions do not replace a
+new source selection. See `B5_A_REPORT.md` for the remaining exhaustive
+cross-variant source/fault and publication-race cases and the release decision.

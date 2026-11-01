@@ -2,7 +2,7 @@
 
 ## Status
 
-**B5 PARTIAL — the three desktop converter workflows are integrated and verified; B5-A remains partial because the full destination/source race and failure matrix is not complete.**
+**B5 PARTIAL — the three desktop converter workflows are integrated and verified; B5-A remains partial because exhaustive fault and publication-race coverage across all request variants is incomplete.**
 
 The three converter pages use the existing B1/B2/B3 services through `DesktopServices`. The B4 Viewer is not part of this batch. This report makes no desktop-release or native screenshot claim.
 
@@ -27,4 +27,4 @@ Standalone file publication runs a job-owned cancellation checkpoint immediately
 
 Current verification results and limitations are recorded in `docs/B5_A_REPORT.md`. Offscreen screenshots are under `docs/evidence/B5_A/offscreen/`; native Cocoa screenshots are under `docs/evidence/B5_A/native/`. The B4 regression verifier passed, and generated timing changes to frozen B4 evidence were restored.
 
-The installed-wheel Qt smoke and native visual review passed. The B5-A gate remains partial pending remaining deterministic fault/source immutability and destination-race cases. This checkpoint is committed and the working tree is clean.
+The fresh installed-wheel Qt smoke passed for all three workflows. Native Cocoa visual review passed at 1440×900 logical size; screenshots are 2880×1800 Retina captures. The six offscreen captures remain separately identified. B5-A remains partial for exhaustive cross-variant source immutability and publication-race evidence. The final hardening checkpoint and exact commit IDs are recorded in the delivery report after commit.
