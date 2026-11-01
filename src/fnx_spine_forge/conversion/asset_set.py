@@ -186,6 +186,15 @@ class AssetSetConverter:
                 {skeleton_path: skeleton, **atlas_data, **texture_data}, skeleton_path
             )
         except (ValueError, UnicodeError) as exc:
+            failed_asset = (
+                exc.asset if isinstance(exc, AssetSetValidationError) else skeleton_path
+            )
+            diagnostic_codes = (
+                exc.codes if isinstance(exc, AssetSetValidationError) else ()
+            )
+            failed_feature = (
+                exc.feature if isinstance(exc, AssetSetValidationError) else "source"
+            )
             return AssetSetResult(
                 source_version,
                 target_version,
@@ -195,7 +204,13 @@ class AssetSetConverter:
                 None,
                 ConversionStatus.REJECTED,
                 (str(exc),),
-                {"failed_stage": "source", "asset": skeleton_path, "reason": str(exc)},
+                {
+                    "failed_stage": "source",
+                    "asset": failed_asset,
+                    "feature": failed_feature,
+                    "diagnostic_codes": diagnostic_codes,
+                    "reason": str(exc),
+                },
             )
 
         if (
@@ -384,6 +399,28 @@ class AssetSetConverter:
     def _validate_stage(self, files: Mapping[str, bytes], skeleton_path: str) -> None:
         """Re-run B1 dependency resolution over an isolated staged directory."""
         import tempfile
+
+        try:
+            skeleton_version = self._skeletons.read(files[skeleton_path]).version
+        except (KeyError, ValueError, UnicodeError) as exc:
+            raise AssetSetValidationError(
+                f"Staged skeleton could not be read: {exc}",
+                skeleton_path,
+                "skeleton_semantics",
+                (),
+            ) from exc
+        for atlas_path, payload in files.items():
+            if atlas_path.endswith(".atlas"):
+                try:
+                    self._atlases.read(payload).geometry(skeleton_version)
+                except (ValueError, UnicodeError) as exc:
+                    raise AssetSetValidationError(
+                        f"Staged atlas schema does not match skeleton Spine "
+                        f"{skeleton_version!r}: {exc}",
+                        atlas_path,
+                        "atlas_schema_version_mismatch",
+                        (),
+                    ) from exc
 
         with tempfile.TemporaryDirectory(prefix="fnx-spine-stage-") as directory:
             root = Path(directory)

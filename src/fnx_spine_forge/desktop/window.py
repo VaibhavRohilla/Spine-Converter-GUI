@@ -1,0 +1,1032 @@
+"""Responsive desktop workspace for the three B5-A converters."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import assert_never, cast
+from uuid import UUID, uuid4
+
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..bundle_models import (
+    BundleInspection,
+    BundleState,
+    DependencyMappings,
+    PackageContainer,
+    SkeletonFormat,
+)
+from ..conversion.atlas import CanonicalAtlas
+from ..conversion.models import CanonicalSkeleton
+from ..conversion.qualification import inspect_features
+from .contracts import (
+    AtlasConversionJob,
+    AtlasConversionResult,
+    AtlasInspectionJob,
+    AtlasInspectionResult,
+    BundleConversionJob,
+    BundleConversionResult,
+    BundleInspectionJob,
+    BundleInspectionResult,
+    JobFailure,
+    JobProgress,
+    JobRequest,
+    JobResult,
+    JobState,
+    SkeletonConversionJob,
+    SkeletonConversionResult,
+    SkeletonInspectionJob,
+    SkeletonInspectionResult,
+    Tool,
+)
+from .jobs import JobController
+from .services import ConversionCapability, DesktopServices, atlas_route_exists
+from .settings import ApplicationSettings
+
+_STYLE = """
+QWidget { background:#171a1f; color:#e4e7eb; font-family:'Arial','Segoe UI',sans-serif;
+          font-size:13px; }
+QFrame#topbar, QFrame#sidebar, QFrame#inspector, QFrame#bottom { background:#20242a; }
+QLabel#brand {font-size:16px;font-weight:700;color:#f4f6f8} QLabel#muted {color:#a1a9b4}
+QLabel#title {font-size:20px;font-weight:650;color:#f3f5f7}
+QPushButton {background:#2b3139;border:1px solid #414954;border-radius:5px;
+              padding:7px 11px;min-height:18px}
+QPushButton:hover {background:#353d47} QPushButton:disabled {color:#737c88;background:#24282e}
+QPushButton#primary {background:#2768a7;color:white;font-weight:600}
+QTreeWidget,QPlainTextEdit,QComboBox,QListWidget {background:#1c2026;
+    border:1px solid #343b44;border-radius:5px}
+QPlainTextEdit {padding:8px} QComboBox {padding:6px} QTreeWidget::item {padding:4px}
+"""
+
+
+class IntakePanel(QFrame):
+    dropped = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setAcceptDrops(True)
+        layout = QVBoxLayout(self)
+        self.hint = QLabel("Open or drop an asset to inspect supported conversions.")
+        self.hint.setObjectName("muted")
+        self.hint.setWordWrap(True)
+        actions = QHBoxLayout()
+        self.open_button = QPushButton("Open file…")
+        self.folder_button = QPushButton("Open folder…")
+        actions.addWidget(self.open_button)
+        actions.addWidget(self.folder_button)
+        actions.addStretch(1)
+        layout.addWidget(self.hint)
+        layout.addLayout(actions)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        urls = event.mimeData().urls()
+        if len(urls) == 1:
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        urls = event.mimeData().urls()
+        if urls:
+            self.dropped.emit(urls[0].toLocalFile())
+            event.acceptProposedAction()
+
+
+class ToolPage(QWidget):
+    def __init__(self, tool: Tool) -> None:
+        super().__init__()
+        self.tool = tool
+        layout = QVBoxLayout(self)
+        self.title = QLabel(tool.value)
+        self.title.setObjectName("title")
+        self.subtitle = QLabel("Inspect source metadata and choose an eligible backend route.")
+        self.subtitle.setObjectName("muted")
+        self.subtitle.setWordWrap(True)
+        self.intake = IntakePanel()
+        layout.addWidget(self.title)
+        layout.addWidget(self.subtitle)
+        layout.addWidget(self.intake)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Asset / field", "Type / property", "Value", "Details"])
+        self.tree.setColumnWidth(0, 280)
+        self.tree.setColumnWidth(1, 150)
+        self.tree.setColumnWidth(2, 170)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        layout.addWidget(self.tree, 1)
+        self.controls = QFrame()
+        controls = QVBoxLayout(self.controls)
+        row = QHBoxLayout()
+        self.target = QComboBox()
+        self.target.setAccessibleName("Target Spine version")
+        self.version_policy = QComboBox()
+        self.version_policy.setAccessibleName("Atlas source version")
+        self.version_policy.setVisible(tool is Tool.ATLAS)
+        self.version_policy.addItem("Choose source patch…", "")
+        if tool is Tool.ATLAS:
+            for version in DesktopServices.atlas_source_versions():
+                self.version_policy.addItem(version, version)
+        self.version_policy.addItem("Choose source patch…", "")
+        self.format = QComboBox()
+        self.format.setAccessibleName("Output format")
+        self.destination = QLabel("No output selected")
+        self.destination.setObjectName("muted")
+        self.destination.setWordWrap(True)
+        self.destination.setMinimumWidth(120)
+        self.output_button = QPushButton("Output…")
+        row.addWidget(QLabel("Target"))
+        row.addWidget(self.target)
+        row.addWidget(QLabel("Source patch"))
+        row.addWidget(self.version_policy)
+        row.addWidget(QLabel("Format"))
+        row.addWidget(self.format)
+        row.addWidget(self.output_button)
+        row.addWidget(self.destination, 1)
+        controls.addLayout(row)
+        auth = QHBoxLayout()
+        self.experimental = QCheckBox("Authorize experimental structural conversion")
+        self.source_risk = QCheckBox("Authorize known source export risk")
+        auth.addWidget(self.experimental)
+        auth.addWidget(self.source_risk)
+        auth.addStretch(1)
+        controls.addLayout(auth)
+        buttons = QHBoxLayout()
+        self.validate_button = QPushButton("Validate")
+        self.convert_button = QPushButton("Convert")
+        self.convert_button.setObjectName("primary")
+        self.cancel_button = QPushButton("Cancel")
+        self.open_output_button = QPushButton("Open output location")
+        for button in (
+            self.validate_button,
+            self.convert_button,
+            self.cancel_button,
+            self.open_output_button,
+        ):
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        controls.addLayout(buttons)
+        layout.addWidget(self.controls)
+        self.experimental.setVisible(tool is not Tool.ATLAS)
+        self.source_risk.setVisible(tool is not Tool.ATLAS)
+        self.format.setVisible(tool is not Tool.ATLAS)
+        self.validate_button.setEnabled(False)
+        self.convert_button.setEnabled(False)
+        self.cancel_button.setEnabled(False)
+        self.open_output_button.setEnabled(False)
+        self.mapping_controls = QFrame()
+        self.mapping_layout = QVBoxLayout(self.mapping_controls)
+        self.mapping_controls.setVisible(False)
+        self.mapping_scroll = QScrollArea()
+        self.mapping_scroll.setWidgetResizable(True)
+        self.mapping_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.mapping_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.mapping_scroll.setMaximumHeight(120)
+        self.mapping_scroll.setWidget(self.mapping_controls)
+        layout.addWidget(self.mapping_scroll)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, service: DesktopServices | None = None) -> None:
+        super().__init__()
+        self.settings = ApplicationSettings()
+        self.services = service or DesktopServices()
+        self.jobs = JobController(self.services, self)
+        self._active: dict[Tool, UUID] = {}
+        self._job_tools: dict[UUID, Tool] = {}
+        self._source: dict[Tool, Path] = {}
+        self._outputs: dict[Tool, Path] = {}
+        self._inspection: BundleInspection | None = None
+        self._skeleton: CanonicalSkeleton | None = None
+        self._skeleton_capabilities: tuple[ConversionCapability, ...] = ()
+        self._atlas: CanonicalAtlas | None = None
+        self._atlas_version: str | None = None
+        self._bundle_mappings = DependencyMappings()
+        self._generation: dict[Tool, int] = {tool: 0 for tool in Tool}
+        self._closing = False
+        self._request_generation: dict[UUID, tuple[Tool, int]] = {}
+        self._requests: dict[UUID, JobRequest] = {}
+        self.setWindowTitle("FNX Spine Forge")
+        self.setMinimumSize(900, 600)
+        self.resize(self.settings.window_size(self.size()))
+        self.setStyleSheet(_STYLE)
+        self._build()
+        self.jobs.finished.connect(self._job_finished)
+        self.jobs.failed.connect(self._job_failed)
+        self.jobs.progress.connect(self._job_progress)
+        self.jobs.state_changed.connect(self._job_state)
+
+    def _build(self) -> None:
+        root = QWidget()
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        top = QFrame()
+        top.setObjectName("topbar")
+        top_row = QHBoxLayout(top)
+        brand = QLabel("FNX Spine Forge")
+        brand.setObjectName("brand")
+        self.source_label = QLabel("No project selected")
+        self.source_label.setObjectName("muted")
+        top_row.addWidget(brand)
+        top_row.addSpacing(18)
+        top_row.addWidget(self.source_label, 1)
+        layout.addWidget(top)
+        body = QHBoxLayout()
+        self.navigation = QListWidget()
+        self.navigation.setMaximumWidth(205)
+        self.pages = QStackedWidget()
+        self.tool_pages: dict[Tool, ToolPage] = {}
+        for tool in Tool:
+            self.navigation.addItem(QListWidgetItem(tool.value))
+            page = ToolPage(tool)
+            self.tool_pages[tool] = page
+            self.pages.addWidget(page)
+        self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.navigation.setCurrentRow(0)
+        body.addWidget(self.navigation)
+        body.addWidget(self.pages, 1)
+        layout.addLayout(body, 1)
+        inspector = QFrame()
+        inspector.setObjectName("inspector")
+        inspector_layout = QVBoxLayout(inspector)
+        self.inspector_title = QLabel("INSPECTOR")
+        self.inspector_title.setWordWrap(True)
+        self.inspector_details = QLabel(
+            "Choose a source to inspect metadata, dependencies and backend qualifications."
+        )
+        self.inspector_details.setObjectName("muted")
+        self.inspector_details.setWordWrap(True)
+        inspector_layout.addWidget(self.inspector_title)
+        inspector_layout.addWidget(self.inspector_details, 1)
+        body.addWidget(inspector)
+        bottom = QFrame()
+        bottom.setObjectName("bottom")
+        bottom_layout = QVBoxLayout(bottom)
+        self.status = QLabel("Ready")
+        self.status.setObjectName("muted")
+        self.problems = QPlainTextEdit()
+        self.problems.setReadOnly(True)
+        self.problems.setMaximumHeight(96)
+        self.problems.setPlaceholderText("Problems and qualification diagnostics appear here.")
+        bottom_layout.addWidget(self.status)
+        bottom_layout.addWidget(self.problems)
+        layout.addWidget(bottom)
+        self.setCentralWidget(root)
+        for tool, page in self.tool_pages.items():
+            page.intake.open_button.clicked.connect(self._button_callback(self._open, tool))
+            page.intake.folder_button.clicked.connect(
+                self._button_callback(self._open_folder, tool)
+            )
+            page.intake.dropped.connect(self._path_callback(tool))
+            page.target.currentTextChanged.connect(self._text_callback(tool))
+            page.format.currentTextChanged.connect(self._text_callback(tool))
+            page.output_button.clicked.connect(self._button_callback(self._choose_output, tool))
+            page.convert_button.clicked.connect(self._button_callback(self._convert, tool))
+            page.cancel_button.clicked.connect(self._button_callback(self._cancel, tool))
+            page.validate_button.clicked.connect(self._button_callback(self._validate, tool))
+            page.open_output_button.clicked.connect(self._button_callback(self._open_output, tool))
+            page.tree.itemSelectionChanged.connect(self._selection_callback(tool))
+            page.version_policy.currentTextChanged.connect(self._text_callback(tool))
+        for index, tool in enumerate(Tool):
+            action = QAction(tool.value, self)
+            action.setShortcut(QKeySequence(f"Ctrl+{index + 1}"))
+            action.triggered.connect(self._navigate_callback(index))
+            self.addAction(action)
+        open_action = QAction("Open source", self)
+        open_action.setShortcut(QKeySequence.StandardKey.Open)
+        open_action.triggered.connect(self._button_callback(self._open, Tool.BUNDLE))
+        self.addAction(open_action)
+
+    def _button_callback(
+        self, callback: Callable[[Tool], None], tool: Tool
+    ) -> Callable[[bool], None]:
+        def invoke(_checked: bool = False) -> None:
+            callback(tool)
+
+        return invoke
+
+    def _path_callback(self, tool: Tool) -> Callable[[str], None]:
+        def invoke(path: str) -> None:
+            self._load_source(tool, path)
+
+        return invoke
+
+    def _text_callback(self, tool: Tool) -> Callable[[str], None]:
+        def invoke(_text: str) -> None:
+            if tool is Tool.ATLAS:
+                selected = cast(str, self.tool_pages[tool].version_policy.currentData())
+                self._atlas_version = selected if isinstance(selected, str) and selected else None
+                if self._atlas is not None:
+                    page = self.tool_pages[tool]
+                    page.target.blockSignals(True)
+                    page.target.clear()
+                    targets = list(self.services.atlas_targets(self._atlas_version or ""))
+                    page.target.addItems(targets)
+                    if targets:
+                        page.target.setCurrentText(targets[0])
+                    page.target.blockSignals(False)
+                    self._refresh_controls(tool)
+                return
+            if tool is Tool.SKELETON and self._skeleton is not None:
+                self._refresh_controls(tool)
+                return
+            self._refresh_controls(tool)
+
+        return invoke
+
+    def _selection_callback(self, tool: Tool) -> Callable[[], None]:
+        def invoke() -> None:
+            self._selection_changed(tool)
+
+        return invoke
+
+    def _navigate_callback(self, index: int) -> Callable[[bool], None]:
+        def invoke(_checked: bool = False) -> None:
+            self.navigation.setCurrentRow(index)
+
+        return invoke
+
+    def _open(self, tool: Tool) -> None:
+        if tool is Tool.BUNDLE:
+            path, _ = QFileDialog.getOpenFileName(self, "Open bundle", "", "ZIP archives (*.zip)")
+        elif tool is Tool.SKELETON:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Open skeleton", "", "Skeletons (*.json *.skel)"
+            )
+        elif tool is Tool.ATLAS:
+            path, _ = QFileDialog.getOpenFileName(self, "Open atlas", "", "Atlas files (*.atlas)")
+        else:
+            assert_never(tool)
+        if path:
+            self._load_source(tool, path)
+
+    def _open_folder(self, tool: Tool) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Open source folder")
+        if path:
+            self._load_source(tool, path)
+
+    def _load_source(self, tool: Tool, source: str) -> None:
+        path = Path(source)
+        if tool is Tool.BUNDLE:
+            if not path.exists() or not (path.is_dir() or path.suffix.lower() == ".zip"):
+                self._show_problem("INVALID_SOURCE", "Choose a readable folder or ZIP archive.")
+                return
+        elif not path.is_file():
+            self._show_problem("INVALID_SOURCE", "Choose a readable source file.")
+            return
+        self._source[tool] = path
+        self.source_label.setText(str(path))
+        self.source_label.setToolTip(str(path))
+        self.status.setText("Inspecting source in background…")
+        self.problems.clear()
+        self.tool_pages[tool].tree.clear()
+        self._submit_inspection(tool, path, self._bundle_mappings)
+
+    def _choose_output(self, tool: Tool) -> None:
+        page = self.tool_pages[tool]
+        if tool is Tool.BUNDLE:
+            container = page.format.currentText().lower()
+            if container == PackageContainer.FOLDER.value:
+                path = QFileDialog.getExistingDirectory(self, "Choose output folder")
+            else:
+                path, _ = QFileDialog.getSaveFileName(
+                    self, "Choose output ZIP", "converted.zip", "ZIP archives (*.zip)"
+                )
+        else:
+            suffix = ".atlas"
+            if tool is Tool.SKELETON:
+                suffix = (
+                    ".skel" if page.format.currentText() == SkeletonFormat.BINARY.value else ".json"
+                )
+            path, _ = QFileDialog.getSaveFileName(self, "Choose output", f"converted{suffix}")
+        if path:
+            self._outputs[tool] = Path(path)
+            page.destination.setText(path)
+            page.destination.setToolTip(path)
+            page.validate_button.setEnabled(True)
+            self._refresh_controls(tool)
+
+    def _refresh_controls(self, tool: Tool) -> None:
+        page = self.tool_pages[tool]
+        source = self._source.get(tool)
+        target = page.target.currentText()
+        qualified = False
+        if tool is Tool.BUNDLE and self._inspection is not None:
+            selected: list[str] = [item.text(0) for item in page.tree.selectedItems()]
+            if not selected:
+                selected = [
+                    bundle.bundle_id
+                    for bundle in self._inspection.manifest.bundles
+                    if self._inspection.states[bundle.bundle_id] is BundleState.READY
+                ][:1]
+            qualified = any(
+                (row := self._inspection.targets.get(bundle, {}).get(target)) is not None
+                and row.qualification.qualified
+                for bundle in selected
+            )
+            page.target.blockSignals(True)
+            current = target
+            page.target.clear()
+            versions = sorted({v for rows in self._inspection.targets.values() for v in rows})
+            page.target.addItems(versions)
+            fallback = versions[0] if versions else ""
+            page.target.setCurrentText(current if current in versions else fallback)
+            page.target.blockSignals(False)
+        elif tool is Tool.SKELETON and self._skeleton is not None:
+            selected_format = page.format.currentText()
+            capability = self._skeleton_capabilities
+            allowed = {
+                entry.target_version
+                for entry in capability
+                if entry.qualification.qualified or page.experimental.isChecked()
+            }
+            qualified = target == self._skeleton.version or target in allowed
+            page.target.blockSignals(True)
+            current = target
+            page.target.clear()
+            target_versions = [self._skeleton.version, *sorted(allowed)]
+            page.target.addItems(target_versions)
+            page.target.setCurrentText(
+                current if current in target_versions else self._skeleton.version
+            )
+            page.target.blockSignals(False)
+            formats = self.services.skeleton_output_formats(
+                self._skeleton,
+                page.target.currentText(),
+                experimental=page.experimental.isChecked(),
+            )
+            page.format.blockSignals(True)
+            page.format.clear()
+            page.format.addItems([f.value for f in formats])
+            if selected_format in [f.value for f in formats]:
+                page.format.setCurrentText(selected_format)
+            page.format.blockSignals(False)
+        elif tool is Tool.ATLAS and self._atlas is not None and self._atlas_version:
+            qualified = atlas_route_exists(self._atlas_version, target)
+            page.target.blockSignals(True)
+            current = target
+            page.target.clear()
+            atlas_targets = list(self.services.atlas_targets(self._atlas_version))
+            page.target.addItems(atlas_targets)
+            page.target.blockSignals(False)
+        unresolved = False
+        if tool is Tool.BUNDLE and self._inspection is not None:
+            chosen_ids = [item.text(0) for item in page.tree.selectedItems()]
+            if not chosen_ids:
+                chosen_ids = [
+                    bundle.bundle_id
+                    for bundle in self._inspection.manifest.bundles
+                    if self._inspection.states[bundle.bundle_id] is BundleState.READY
+                ][:1]
+            unresolved = any(
+                self._inspection.states.get(bundle_id) is not BundleState.READY
+                for bundle_id in chosen_ids
+            )
+        authorized = page.experimental.isChecked() or qualified
+        output = self._outputs.get(tool)
+        extension_matches = True
+        if output is not None and tool is Tool.SKELETON:
+            expected = (
+                ".skel" if page.format.currentText() == SkeletonFormat.BINARY.value else ".json"
+            )
+            extension_matches = output.suffix.lower() == expected
+        elif output is not None and tool is Tool.ATLAS:
+            extension_matches = output.suffix.lower() == ".atlas"
+        elif output is not None and tool is Tool.BUNDLE:
+            container_value = cast(str, page.format.currentData())
+            extension_matches = (
+                container_value == PackageContainer.FOLDER.value
+                if output.is_dir()
+                else output.suffix.lower() == ".zip"
+            )
+        page.convert_button.setEnabled(
+            source is not None
+            and output is not None
+            and authorized
+            and extension_matches
+            and not self._active.get(tool)
+            and not unresolved
+        )
+
+    def _convert(self, tool: Tool) -> None:
+        page = self.tool_pages[tool]
+        source = self._source.get(tool)
+        output = self._outputs.get(tool)
+        if source is None or output is None:
+            return
+        target = page.target.currentText()
+        if tool is Tool.BUNDLE:
+            selected_values: list[str] = []
+            for item in page.tree.selectedItems():
+                kind = item.text(1)
+                bundle_id = item.text(0)
+                if kind == "bundle" and isinstance(bundle_id, str):
+                    selected_values.append(bundle_id)
+            selected = tuple(selected_values)
+            if not selected and self._inspection:
+                selected = tuple(
+                    bundle.bundle_id
+                    for bundle in self._inspection.manifest.bundles
+                    if self._inspection.states[bundle.bundle_id] is BundleState.READY
+                )
+            if not selected:
+                self._show_problem(
+                    "NO_READY_BUNDLE", "Select at least one complete logical bundle."
+                )
+                return
+            if not page.experimental.isChecked():
+                chosen = (
+                    self._inspection.targets.get(selected[0], {}).get(target)
+                    if self._inspection
+                    else None
+                )
+                if chosen is None or not chosen.qualification.qualified:
+                    self._show_problem(
+                        "EXPERIMENTAL_AUTHORIZATION_REQUIRED",
+                        "This backend route is not qualified for the inspected features. "
+                        "Authorize experimental structural conversion to proceed.",
+                    )
+                    return
+            request: JobRequest = BundleConversionJob(
+                uuid4(),
+                source,
+                output,
+                target,
+                selected,
+                self._bundle_mappings,
+                PackageContainer.FOLDER
+                if cast(str, page.format.currentData()) == PackageContainer.FOLDER.value
+                else PackageContainer.ZIP,
+                SkeletonFormat.JSON,
+                page.experimental.isChecked(),
+                page.source_risk.isChecked(),
+            )
+        elif tool is Tool.SKELETON:
+            if not page.experimental.isChecked() and target != (
+                self._skeleton.version if self._skeleton else ""
+            ):
+                capability = next(
+                    (c for c in self._skeleton_capabilities if c.target_version == target),
+                    None,
+                )
+                if capability is None or not capability.qualification.qualified:
+                    self._show_problem(
+                        "UNQUALIFIED_ROUTE",
+                        "This feature profile has no qualified target route.",
+                    )
+                    return
+            request = SkeletonConversionJob(
+                uuid4(),
+                source,
+                output,
+                target,
+                SkeletonFormat(page.format.currentText()),
+                page.experimental.isChecked(),
+                page.source_risk.isChecked(),
+            )
+        elif tool is Tool.ATLAS:
+            if not atlas_route_exists(self._atlas_version or "", target):
+                self._show_problem(
+                    "ATLAS_ROUTE_UNAVAILABLE",
+                    "The Atlas backend has no exact migration edge for this source and target.",
+                )
+                return
+            if self._atlas_version is None:
+                self._show_problem(
+                    "ATLAS_SOURCE_VERSION_REQUIRED",
+                    "Choose the source patch exported by Spine.",
+                )
+                return
+            request = AtlasConversionJob(
+                uuid4(),
+                source,
+                output,
+                self._atlas_version,
+                target,
+                page.experimental.isChecked(),
+            )
+        else:
+            assert_never(tool)
+        try:
+            submitted = self.jobs.submit(request)
+            self._active[tool] = submitted
+            self._job_tools[submitted] = tool
+            page.cancel_button.setEnabled(True)
+            self._refresh_controls(tool)
+            self.status.setText(f"{tool.value}: conversion queued")
+        except Exception as exc:
+            self._show_problem("JOB_SUBMISSION", str(exc))
+
+    def _cancel(self, tool: Tool) -> None:
+        job_id = self._active.get(tool)
+        if job_id:
+            self.jobs.cancel(job_id)
+
+    def _validate(self, tool: Tool) -> None:
+        path = self._outputs.get(tool)
+        if path is None or not path.exists():
+            self._show_problem("OUTPUT_MISSING", "The selected output does not exist.")
+            return
+        self._generation[tool] += 1
+        job_id = uuid4()
+        if tool is Tool.BUNDLE:
+            request: JobRequest = BundleInspectionJob(job_id, path, DependencyMappings(), True)
+        elif tool is Tool.SKELETON:
+            request = SkeletonInspectionJob(job_id, path, True)
+        else:
+            request = AtlasInspectionJob(job_id, path, True)
+        self._request_generation[job_id] = (tool, self._generation[tool])
+        self._requests[job_id] = request
+        try:
+            submitted = self.jobs.submit(request)
+            self._active[tool] = submitted
+            self._job_tools[submitted] = tool
+            self.status.setText("Validating output in background…")
+        except Exception as exc:
+            self._show_problem("OUTPUT_VALIDATION_FAILED", str(exc))
+
+    def _open_output(self, tool: Tool) -> None:
+        path = self._outputs.get(tool)
+        if path and path.exists():
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            location = path if path.is_dir() else path.parent
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(location)))
+
+    @Slot(JobResult)
+    def _job_finished(self, result: JobResult) -> None:
+        tool = self._job_tools.pop(result.job_id, None)
+        if tool is None:
+            return
+        validation_result = self._is_output_validation(result.job_id)
+        if self._active.get(tool) == result.job_id:
+            del self._active[tool]
+        generation_row = self._request_generation.get(result.job_id)
+        if generation_row is not None and generation_row[1] != self._generation[tool]:
+            self._requests.pop(result.job_id, None)
+            self._request_generation.pop(result.job_id, None)
+            return
+        page = self.tool_pages[tool]
+        page.cancel_button.setEnabled(False)
+        value = result.value
+        if isinstance(value, BundleInspectionResult):
+            if validation_result:
+                self.status.setText("Output validation passed")
+                self._show_problem("VALIDATION_PASSED", f"Validated {self._outputs.get(tool, '')}")
+                return
+            self._inspection = value.inspection
+            self._populate_bundle(value.inspection)
+        elif isinstance(value, SkeletonInspectionResult):
+            if validation_result:
+                self.status.setText("Output validation passed")
+                self._show_problem("VALIDATION_PASSED", f"Validated {self._outputs.get(tool, '')}")
+                return
+            self._skeleton = value.skeleton
+            self._skeleton_capabilities = value.capabilities
+            self._populate_skeleton(value.skeleton)
+        elif isinstance(value, AtlasInspectionResult):
+            if validation_result:
+                self.status.setText("Output validation passed")
+                self._show_problem("VALIDATION_PASSED", f"Validated {self._outputs.get(tool, '')}")
+                return
+            self._atlas = value.atlas
+            self._populate_atlas(value.atlas, self._source[tool])
+        elif isinstance(value, SkeletonConversionResult):
+            self.status.setText(f"Conversion published: {value.destination}")
+            page.open_output_button.setEnabled(True)
+            page.validate_button.setEnabled(True)
+        elif isinstance(value, BundleConversionResult):
+            self.status.setText(f"Bundle published: {value.destination}")
+            page.open_output_button.setEnabled(True)
+            page.validate_button.setEnabled(True)
+        elif isinstance(value, AtlasConversionResult):
+            self.status.setText(f"Atlas published: {value.destination}")
+            page.open_output_button.setEnabled(True)
+            page.validate_button.setEnabled(True)
+        self._requests.pop(result.job_id, None)
+        self._request_generation.pop(result.job_id, None)
+        page.intake.hint.setText(f"Source: {self._source.get(tool, '')}")
+        self._refresh_controls(tool)
+        if self._closing and self.jobs.active_count == 0:
+            self.close()
+
+    @Slot(JobFailure)
+    def _job_failed(self, failure: JobFailure) -> None:
+        tool = self._job_tools.pop(failure.job_id, None)
+        if tool is None:
+            return
+        generation_row = self._request_generation.get(failure.job_id)
+        if self._active.get(tool) == failure.job_id:
+            del self._active[tool]
+        if generation_row is not None and generation_row[1] != self._generation[tool]:
+            self._requests.pop(failure.job_id, None)
+            self._request_generation.pop(failure.job_id, None)
+            return
+        request = self._requests.pop(failure.job_id, None)
+        self._request_generation.pop(failure.job_id, None)
+        self.tool_pages[tool].cancel_button.setEnabled(False)
+        self.status.setText("Job cancelled" if failure.cancelled else "Job failed")
+        code = "OUTPUT_VALIDATION_FAILED" if self._is_validation_request(request) else failure.code
+        self._show_problem(code, failure.message)
+        self._refresh_controls(tool)
+        if self._closing and self.jobs.active_count == 0:
+            self.close()
+
+    @Slot(JobProgress)
+    def _job_progress(self, progress: JobProgress) -> None:
+        if progress.job_id in self._job_tools:
+            asset = f" · {progress.event.asset_id}" if progress.event.asset_id else ""
+            self.status.setText(f"{progress.event.stage.value}{asset}")
+
+    @Slot(UUID, JobState)
+    def _job_state(self, job_id: UUID, state: JobState) -> None:
+        if state is JobState.CANCELLATION_REQUESTED:
+            self.status.setText("Cancellation requested; waiting for a safe backend boundary")
+
+    def _populate_bundle(self, inspection: BundleInspection) -> None:
+        page = self.tool_pages[Tool.BUNDLE]
+        page.tree.clear()
+        for bundle in inspection.manifest.bundles:
+            item = QTreeWidgetItem(
+                [
+                    bundle.bundle_id,
+                    "Logical bundle",
+                    inspection.states[bundle.bundle_id].value,
+                    ", ".join(bundle.versions),
+                ]
+            )
+            item.setData(0, Qt.ItemDataRole.UserRole, "bundle")
+            item.setData(0, Qt.ItemDataRole.UserRole + 1, bundle.bundle_id)
+            page.tree.addTopLevelItem(item)
+            for asset_path in (bundle.bundle_id, *bundle.atlases, *bundle.texture_pages):
+                asset = next((a for a in inspection.manifest.assets if a.path == asset_path), None)
+                if asset:
+                    child = QTreeWidgetItem(
+                        [
+                            asset.path,
+                            asset.kind.value,
+                            asset.spine_version or "—",
+                            str(asset.byte_size),
+                        ]
+                    )
+                    child.setData(0, Qt.ItemDataRole.UserRole, "asset")
+                    item.addChild(child)
+        for diagnostic in inspection.manifest.diagnostics:
+            self.problems.appendPlainText(
+                f"{diagnostic.severity.value.upper()} {diagnostic.code}: {diagnostic.message}"
+            )
+        page.mapping_controls.setVisible(True)
+        self._render_mapping_choices(inspection)
+        page.format.clear()
+        page.format.addItem("ZIP", PackageContainer.ZIP.value)
+        page.format.addItem("Folder", PackageContainer.FOLDER.value)
+        self.status.setText(f"Discovered {len(inspection.manifest.bundles)} logical bundles")
+        self._refresh_controls(Tool.BUNDLE)
+
+    def _populate_skeleton(self, skeleton: CanonicalSkeleton) -> None:
+        page = self.tool_pages[Tool.SKELETON]
+        page.tree.clear()
+        for label, count in (
+            ("Bones", len(skeleton.bones)),
+            ("Slots", len(skeleton.slots)),
+            ("Skins", len(skeleton.skins)),
+            ("Animations", len(skeleton.animations)),
+        ):
+            page.tree.addTopLevelItem(QTreeWidgetItem([label, "Count", str(count), ""]))
+        features = sorted(
+            feature.value for feature in inspect_features(skeleton.semantic, skeleton.document)
+        )
+        page.tree.addTopLevelItem(
+            QTreeWidgetItem(["Feature categories", "Detected", ", ".join(features), ""])
+        )
+        self.inspector_title.setText(f"Skeleton {skeleton.version}")
+        self.inspector_details.setText(
+            f"Format: {self._source[Tool.SKELETON].suffix.lstrip('.').upper()}\n"
+            f"Bones: {len(skeleton.bones)}\nSlots: {len(skeleton.slots)}\n"
+            f"Skins: {len(skeleton.skins)}\nAnimations: {len(skeleton.animations)}\n"
+            f"Features: {', '.join(features)}"
+        )
+        page.target.blockSignals(True)
+        page.target.clear()
+        versions = [skeleton.version, *(c.target_version for c in self._skeleton_capabilities)]
+        candidate_versions = [
+            version
+            for version in versions
+            if version == skeleton.version
+            or any(
+                capability.target_version == version
+                and (capability.qualification.qualified or page.experimental.isChecked())
+                for capability in self._skeleton_capabilities
+            )
+        ]
+        page.target.addItems(candidate_versions)
+        page.target.setCurrentText(skeleton.version)
+        page.target.blockSignals(False)
+        self.status.setText(f"Inspected skeleton · Spine {skeleton.version}")
+        self._refresh_controls(Tool.SKELETON)
+
+    def _populate_atlas(self, atlas: CanonicalAtlas, source: Path) -> None:
+        page = self.tool_pages[Tool.ATLAS]
+        page.tree.clear()
+        for index, atlas_page in enumerate(atlas.pages):
+            page_item = QTreeWidgetItem([atlas_page.name, "Page", str(atlas_page.attributes), ""])
+            page.tree.addTopLevelItem(page_item)
+            for region, region_page in zip(atlas.regions, atlas.region_pages, strict=True):
+                if index == region_page:
+                    values = dict(region.attributes)
+                    page_item.addChild(
+                        QTreeWidgetItem(
+                            [
+                                region.name,
+                                "Region",
+                                f"rotate={values.get('rotate', 'false')} "
+                                f"size={values.get('size', values.get('bounds', '—'))}",
+                                str(values),
+                            ]
+                        )
+                    )
+        self.inspector_title.setText("Atlas · exact source patch is not encoded independently")
+        self.inspector_details.setText(
+            f"Pages: {len(atlas.pages)}\nRegions: {len(atlas.regions)}\n"
+            "Choose the source patch exported by Spine. Texture images remain unchanged."
+        )
+        page.target.blockSignals(True)
+        page.target.clear()
+        selected_version = cast(str, page.version_policy.currentData())
+        self._atlas_version = (
+            selected_version if isinstance(selected_version, str) and selected_version else None
+        )
+        if self._atlas_version is not None:
+            page.target.addItems(list(self.services.atlas_targets(self._atlas_version)))
+        if self._atlas_version is None:
+            page.target.clear()
+        page.target.blockSignals(False)
+        self.status.setText("Atlas parsed; source patch selection is required")
+        self._refresh_controls(Tool.ATLAS)
+
+    def _render_mapping_choices(self, inspection: BundleInspection) -> None:
+        page = self.tool_pages[Tool.BUNDLE]
+        while self.tool_pages[Tool.BUNDLE].mapping_layout.count():
+            item = self.tool_pages[Tool.BUNDLE].mapping_layout.takeAt(0)
+            if item is None:
+                continue
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for diagnostic in inspection.manifest.diagnostics:
+            if diagnostic.code not in {"AMBIGUOUS_ATLAS", "AMBIGUOUS_TEXTURE"}:
+                continue
+            if diagnostic.code == "AMBIGUOUS_ATLAS":
+                candidates_value = diagnostic.context.get("atlases", ())
+                if not isinstance(candidates_value, (list, tuple)):
+                    continue
+                candidates = tuple(value for value in candidates_value if isinstance(value, str))
+                key = (diagnostic.path or "", "atlas")
+            else:
+                candidates_value = diagnostic.context.get("candidates", ())
+                if not isinstance(candidates_value, (list, tuple)):
+                    continue
+                candidates = tuple(value for value in candidates_value if isinstance(value, str))
+                requested = diagnostic.context.get("referenced_page")
+                key = (diagnostic.path or "", requested if isinstance(requested, str) else "")
+            if len(candidates) < 2:
+                continue
+            row = QHBoxLayout()
+            row.addWidget(QLabel(f"{diagnostic.code}: {key[0]} / {key[1]}"))
+            choice = QComboBox()
+            choice.addItem("Choose candidate…", "")
+            for candidate in candidates:
+                choice.addItem(candidate, candidate)
+            selected = (
+                self._bundle_mappings.atlases.get(key[0])
+                if diagnostic.code == "AMBIGUOUS_ATLAS"
+                else self._bundle_mappings.textures.get(key)
+            )
+            if selected in candidates:
+                choice.setCurrentIndex(candidates.index(selected) + 1)
+            choice.currentTextChanged.connect(self._mapping_changed_callback(diagnostic.code, key))
+            row.addWidget(choice, 1)
+            page.mapping_layout.addLayout(row)
+
+    def _mapping_changed_callback(self, code: str, key: tuple[str, str]) -> Callable[[str], None]:
+        def update(value: str) -> None:
+            self._mapping_changed(code, key, value)
+
+        return update
+
+    def _mapping_changed(self, code: str, key: tuple[str, str], value: str) -> None:
+        if not value:
+            return
+        atlases = dict(self._bundle_mappings.atlases)
+        textures = dict(self._bundle_mappings.textures)
+        if code == "AMBIGUOUS_ATLAS":
+            atlases[key[0]] = value
+        else:
+            textures[(key[0], key[1])] = value
+        self._bundle_mappings = DependencyMappings(atlases, textures)
+        source = self._source.get(Tool.BUNDLE)
+        if source is not None:
+            self._submit_inspection(Tool.BUNDLE, source, self._bundle_mappings)
+
+    def _submit_inspection(
+        self, tool: Tool, source: Path, mappings: DependencyMappings = DependencyMappings()
+    ) -> None:
+        previous = self._active.get(tool)
+        if previous is not None:
+            self.jobs.cancel(previous)
+        self._generation[tool] += 1
+        generation = self._generation[tool]
+        if tool is Tool.BUNDLE:
+            request: JobRequest = BundleInspectionJob(uuid4(), source, mappings)
+        elif tool is Tool.SKELETON:
+            request = SkeletonInspectionJob(uuid4(), source)
+        else:
+            request = AtlasInspectionJob(uuid4(), source)
+        self._request_generation[request.job_id] = (tool, generation)
+        self._requests[request.job_id] = request
+        try:
+            submitted = self.jobs.submit(request)
+            self._active[tool] = submitted
+            self._job_tools[submitted] = tool
+        except Exception as exc:
+            self._show_problem("JOB_SUBMISSION", str(exc))
+
+    def _request_for(self, job_id: UUID) -> JobRequest | None:
+        return self._requests.get(job_id)
+
+    def _is_output_validation(self, job_id: UUID) -> bool:
+        request = self._request_for(job_id)
+        return self._is_validation_request(request)
+
+    @staticmethod
+    def _is_validation_request(request: JobRequest | None) -> bool:
+        return (
+            isinstance(
+                request,
+                (BundleInspectionJob, SkeletonInspectionJob, AtlasInspectionJob),
+            )
+            and request.output_validation
+        )
+
+    def _selection_changed(self, tool: Tool) -> None:
+        page = self.tool_pages[tool]
+        selected = page.tree.selectedItems()
+        if tool is Tool.BUNDLE and selected and self._inspection:
+            item = selected[0]
+            label = item.text(0)
+            bundle = next(
+                (item for item in self._inspection.manifest.bundles if item.bundle_id == label),
+                None,
+            )
+            if bundle:
+                dependencies = "\n".join(
+                    f"{dependency.status.value}: {dependency.requested} → "
+                    f"{dependency.resolved or 'unresolved'}"
+                    for dependency in bundle.dependencies
+                )
+                target_rows = self._inspection.targets.get(bundle.bundle_id, {})
+                routes = "\n".join(
+                    f"{version}: {'qualified' if row.qualification.qualified else 'restricted'} · "
+                    f"{', '.join(row.qualification.unqualified_features)}"
+                    for version, row in target_rows.items()
+                )
+                self.inspector_title.setText(bundle.bundle_id)
+                self.inspector_details.setText(
+                    f"State: {self._inspection.states[bundle.bundle_id].value}\n"
+                    f"Skeleton: {bundle.bundle_id}\n"
+                    f"Atlases: {', '.join(bundle.atlases) or 'missing'}\n"
+                    f"Texture pages: {', '.join(bundle.texture_pages) or 'missing'}\n"
+                    f"{dependencies}\n\nBackend routes:\n{routes}"
+                )
+        self._refresh_controls(tool)
+
+    def _show_problem(self, code: str, message: str) -> None:
+        self.problems.setPlainText(f"{code}: {message}")
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.jobs.stop_accepting()
+        self.jobs.cancel_all()
+        if self.jobs.active_count:
+            self._closing = True
+            self.status.setText("Shutdown pending: waiting for safe worker completion…")
+            event.ignore()
+            return
+        self.settings.set_window_size(self.size())
+        event.accept()

@@ -69,6 +69,33 @@ def test_asset_set_conversion_reinspects_output_and_preserves_texture(tmp_path):
     assert {p.name: p.read_bytes() for p in source.iterdir()} == before
 
 
+def test_asset_set_rejects_atlas_schema_mismatched_with_skeleton_version(tmp_path):
+    source, _ = _copy_bundle(tmp_path / "source")
+    atlas = AtlasConverter(experimental_structural=True).convert(
+        (source / "golden_ingot.atlas").read_bytes(),
+        "4.3.13",
+        source_version="3.8.75",
+    )
+    (source / "golden_ingot.atlas").write_bytes(atlas)
+    before = {path.name: path.read_bytes() for path in source.iterdir()}
+
+    result = AssetSetConverter(experimental_structural=True).convert(
+        source,
+        "golden_ingot.json",
+        "4.2.43",
+        source_risk_policy=SourceRiskPolicy.ALLOW_WITH_DIAGNOSTIC,
+    )
+
+    assert result.status is ConversionStatus.REJECTED
+    assert result.outputs is None
+    assert result.details is not None
+    failure = result.details["failed_hop"]
+    assert failure["asset"] == "golden_ingot.atlas"
+    assert failure["feature"] == "atlas_or_cross_file_reference"
+    assert "does not use the declared 3.8 atlas syntax" in result.diagnostics[0]
+    assert {path.name: path.read_bytes() for path in source.iterdir()} == before
+
+
 def test_asset_set_composed_conversion_reinspects_each_hop(tmp_path):
     from tempfile import TemporaryDirectory
 

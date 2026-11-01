@@ -18,6 +18,7 @@ from ..versions import BINARY_EXPORT_VERSION, BINARY_REFERENCE_EXPORT_VERSION
 from .registry import ROUTES_BY_PATCH, SUPPORTED_PATCH_VERSIONS, MigrationKind, bone_mode_field
 
 AttachmentKind = Literal["region", "mesh", "linkedmesh", "boundingbox", "path", "clipping", "point"]
+_SPINE_JSON_WEIGHT_DECIMAL_PLACES = 5
 
 
 def _is_attachment_kind(value: JSONValue) -> TypeGuard[AttachmentKind]:
@@ -167,15 +168,20 @@ def decode_atlas_geometry(atlas: AtlasView, version: str) -> tuple[AtlasRegionGe
         if not 0 <= page_index < len(atlas.pages):
             raise ValueError(f"Atlas region {region.name!r} has invalid page index")
         page = atlas.pages[page_index].name
-        if version.startswith(("4.2.", "4.3.")):
-            if not {"bounds", "offsets", "rotate"} <= attrs.keys():
-                raise ValueError(f"Atlas region {region.name!r} does not match {version} geometry")
+        modern_geometry = "bounds" in attrs
+        if modern_geometry:
             x, y, width, height = _integer_tuple(attrs["bounds"], 4, region.name)
-            ox, oy, original_width, original_height = _integer_tuple(
-                attrs["offsets"], 4, region.name
-            )
-            rotation = atlas_rotation(attrs["rotate"], region.name)
+            offsets = attrs.get("offsets")
+            if offsets is None:
+                ox, oy, original_width, original_height = 0, 0, width, height
+            else:
+                ox, oy, original_width, original_height = _integer_tuple(
+                    offsets, 4, region.name
+                )
+            rotation = atlas_rotation(attrs.get("rotate", "false"), region.name)
         else:
+            if "bounds" in attrs or "offsets" in attrs:
+                raise ValueError(f"Atlas region {region.name!r} does not match {version} geometry")
             if not {"xy", "size"} <= attrs.keys():
                 raise ValueError(f"Atlas region {region.name!r} does not match {version} geometry")
             x, y = _integer_tuple(attrs["xy"], 2, region.name)
@@ -922,11 +928,15 @@ def _decode_vertex_stream(
             if not 0 <= weight <= 1:
                 raise ValueError(f"Weighted mesh {name!r} has an invalid influence weight")
             influences.append((int(bone_index), local_x, local_y, weight))
-        # Compare inclusive endpoints, avoiding cancellation at exported decimal
-        # tolerance boundaries. One ULP admits representation/summation rounding;
-        # values outside the existing 1e-5 policy still fail. Never normalize data.
+        # Spine JSON rounds each influence weight independently to five decimal
+        # places. The worst-case sum error therefore grows with influence count.
+        # Keep the source weights unchanged and admit only their cumulative
+        # serialization error, plus one ULP for floating-point summation.
         weight_sum = fsum(row[3] for row in influences)
-        if not nextafter(1.0 - 1e-5, -inf) <= weight_sum <= nextafter(1.0 + 1e-5, inf):
+        rounding_budget = len(influences) * 0.5 * 10.0 ** -_SPINE_JSON_WEIGHT_DECIMAL_PLACES
+        if not nextafter(1.0 - rounding_budget, -inf) <= weight_sum <= nextafter(
+            1.0 + rounding_budget, inf
+        ):
             raise ValueError(f"Weighted mesh {name!r} influence weights do not sum to one")
         decoded.append(tuple(influences))
         position = end

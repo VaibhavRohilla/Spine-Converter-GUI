@@ -39,10 +39,15 @@ def bundle(root, name="asset", version="3.8.99", directory=""):
     image_bytes = (FIXTURES / "spine38/golden_ingot.png").read_bytes()
     width = int.from_bytes(image_bytes[16:20], "big")
     height = int.from_bytes(image_bytes[20:24], "big")
+    region_geometry = (
+        "  rotate: 0\n  bounds: 0,0,1,1\n  offsets: 0,0,1,1\n"
+        if version.startswith(("4.2.", "4.3."))
+        else "  rotate: false\n  xy: 0,0\n  size: 1,1\n  orig: 1,1\n  offset: 0,0\n"
+    )
     (parent / f"{name}.atlas").write_text(
         f"{name}.png\nsize: {width},{height}\n"
         "format: RGBA8888\nfilter: Linear,Linear\nrepeat: none\n"
-        "image\n  rotate: false\n  xy: 0,0\n  size: 1,1\n  orig: 1,1\n  offset: 0,0\n  index: -1\n"
+        f"image\n{region_geometry}  index: -1\n"
     )
     (parent / f"{name}.png").write_bytes((FIXTURES / "spine38/golden_ingot.png").read_bytes())
     return f"{directory + '/' if directory else ''}{name}.json"
@@ -397,6 +402,33 @@ def test_weight_sums_outside_tolerance_still_reject(second_weight):
 
     with pytest.raises(ValueError, match="sum to one"):
         _decode_vertex_stream((2.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, second_weight), 1, 2, "bad")
+
+
+def test_multibone_spine_decimal_rounding_budget_preserves_source_weights():
+    from fnx_spine_forge.conversion.semantic import _decode_vertex_stream
+
+    weights = (0.2, 0.2, 0.2, 0.2, 0.1, 0.05, 0.04998)
+    stream = (float(len(weights)),) + tuple(
+        value
+        for bone_index, weight in enumerate(weights)
+        for value in (float(bone_index), 0.0, 0.0, weight)
+    )
+    decoded = _decode_vertex_stream(stream, 1, len(weights), "rounded-export")
+    assert tuple(influence[3] for influence in decoded[0]) == weights
+    assert sum(influence[3] for influence in decoded[0]) == pytest.approx(0.99998)
+
+
+def test_multibone_weights_outside_decimal_rounding_budget_reject():
+    from fnx_spine_forge.conversion.semantic import _decode_vertex_stream
+
+    weights = (0.2, 0.2, 0.2, 0.2, 0.1, 0.05, 0.04996)
+    stream = (float(len(weights)),) + tuple(
+        value
+        for bone_index, weight in enumerate(weights)
+        for value in (float(bone_index), 0.0, 0.0, weight)
+    )
+    with pytest.raises(ValueError, match="sum to one"):
+        _decode_vertex_stream(stream, 1, len(weights), "invalid-export")
 
 
 @pytest.mark.parametrize(

@@ -252,7 +252,10 @@ class InspectionService:
                                             Severity.ERROR,
                                             f"Atlas page {page!r} cannot be uniquely resolved",
                                             name,
-                                            {"referenced_page": page},
+                                            {
+                                                "referenced_page": page,
+                                                "candidates": match.candidates,
+                                            },
                                             "Add the missing texture or correct the atlas page "
                                             "reference.",
                                         )

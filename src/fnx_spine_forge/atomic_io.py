@@ -5,7 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from pathlib import Path
 from typing import cast
@@ -83,11 +83,15 @@ def publish_file(source: Path, target: Path) -> None:
     os.link(source, target)
 
 
-def write_bytes_exclusive(target: Path, content: bytes) -> None:
+def write_bytes_exclusive(
+    target: Path, content: bytes, *, before_publish: Callable[[], None] | None = None
+) -> None:
     """Publish a complete standalone file without replacing any existing path."""
     canonical_path(target.name)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{target.name}.", dir=target.parent) as directory:
         source = Path(directory) / "payload"
         source.write_bytes(content)
+        if before_publish is not None:
+            before_publish()
         publish_file(source, target)
