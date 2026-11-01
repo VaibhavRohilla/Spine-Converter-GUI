@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -180,6 +181,8 @@ class SpineViewerPage(QWidget):
         self._inspector_snapshot: str | None = None
         self._waiting: Callable[[JSONDocument | None, str | None], None] | None = None
         self._waiting_request_id: str | None = None
+        self._waiting_generation: int | None = None
+        self._command_timeout: QTimer | None = None
         self._command_queue: list[
             tuple[Command, JSONDocument, Callable[[JSONDocument | None, str | None], None]]
         ] = []
@@ -649,33 +652,63 @@ class SpineViewerPage(QWidget):
         encoded = json.dumps(json.dumps(request.to_dict(), separators=(",", ":")))
         self._waiting = callback
         self._waiting_request_id = request_id
+        generation = self._load_generation
+        self._waiting_generation = generation
+        self._waiting_submission: tuple[str, int] | None = (request_id, generation)
+        timeout = QTimer(self)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(lambda: self._command_timed_out(request_id, generation))
+        timeout.start(10_000)
+        self._command_timeout = timeout
         self.page.runJavaScript(f"window.fnxBridge.submit({encoded})", self._submitted)
 
+    def _command_timed_out(self, request_id: str, generation: int) -> None:
+        if (
+            request_id != self._waiting_request_id
+            or generation != self._load_generation
+            or self._waiting is None
+        ):
+            return
+        self._finish_wait(None, "B4 viewer command timed out")
+
     def _submitted(self, accepted: object) -> None:
+        pending = self._waiting_submission
+        if pending is None:
+            return
+        request_id, generation = pending
         if accepted is not True:
             self._finish_wait(None, "B4 typed bridge rejected the request")
             return
-        QTimer.singleShot(25, self._take_replies)
+        QTimer.singleShot(25, lambda: self._take_replies(request_id, generation))
 
-    def _take_replies(self) -> None:
+    def _take_replies(self, request_id: str, generation: int) -> None:
+        if self._waiting is None or generation != self._load_generation:
+            return
         self.page.runJavaScript(
-            "window.fnxBridge ? window.fnxBridge.takeReplies() : '[]'", self._replies
+            "window.fnxBridge ? window.fnxBridge.takeReplies() : '[]'",
+            self._replies,
         )
 
     def _replies(self, value: object) -> None:
+        pending = self._waiting_submission
+        if pending is None:
+            return
+        request_id, generation = pending
+        if self._waiting is None or generation != self._load_generation:
+            return
         if not isinstance(value, str) or len(value) > 20 * 1024 * 1024:
             self._finish_wait(None, "Invalid or oversized B4 reply")
             return
         try:
             replies = self._decode_array(value, "B4 viewer replies")
             if not replies:
-                QTimer.singleShot(25, self._take_replies)
+                QTimer.singleShot(25, lambda: self._take_replies(request_id, generation))
                 return
             reply = require_json_object(replies[0], "B4 viewer reply")
             if reply.get("sessionId") != self._session_id:
                 raise ValueError("Stale or malformed B4 reply")
-            if reply.get("requestId") != self._waiting_request_id:
-                QTimer.singleShot(25, self._take_replies)
+            if reply.get("requestId") != request_id:
+                QTimer.singleShot(25, lambda: self._take_replies(request_id, generation))
                 return
             if reply.get("success") is not True:
                 self._finish_wait(None, json.dumps(reply.get("diagnostics", "B4 command failed")))
@@ -692,6 +725,12 @@ class SpineViewerPage(QWidget):
     def _finish_wait(self, result: JSONDocument | None, error: str | None) -> None:
         callback, self._waiting = self._waiting, None
         self._waiting_request_id = None
+        self._waiting_generation = None
+        self._waiting_submission = None
+        if self._command_timeout is not None:
+            self._command_timeout.stop()
+            self._command_timeout.deleteLater()
+            self._command_timeout = None
         if callback is not None:
             callback(result, error)
         if self._waiting is None and self._command_queue:
@@ -932,13 +971,8 @@ class SpineViewerPage(QWidget):
                 return
             image_path = Path(path)
             metadata_path = image_path.with_suffix(".capture.json")
-            if metadata_path.exists():
-                raise FileExistsError(f"Capture metadata already exists: {metadata_path}")
             metadata = {key: value for key, value in result.items() if key != "png"}
-            with image_path.open("xb") as target:
-                target.write(png)
-            with metadata_path.open("xb") as target:
-                target.write(encode_json(metadata))
+            _publish_capture_pair(image_path, metadata_path, png, encode_json(metadata))
             self.status.setText(
                 "FRAME_CAPTURED · RUNTIME_VERIFIED · VISUAL_REFERENCE_UNVERIFIED · "
                 f"{image_path} (+ {metadata_path.name})"
@@ -990,6 +1024,7 @@ class SpineViewerPage(QWidget):
         old_session = self._session_id
         self._ready = False
         self._session_id = None
+        self._cancel_pending_commands("Viewer session replaced")
         self._set_controls(False)
         if old_server is not None:
             self._server = None
@@ -1156,6 +1191,7 @@ class SpineViewerPage(QWidget):
             return self._shutdown_complete
         self._shutting_down = True
         self._timer.stop()
+        self._cancel_pending_commands("Viewer is shutting down")
         if self._server is None:
             if self._disposing_server is None:
                 if not self._webengine_started:
@@ -1187,3 +1223,66 @@ class SpineViewerPage(QWidget):
     def _emit_shutdown_finished(self) -> None:
         self._shutdown_complete = True
         self.shutdownFinished.emit()
+
+    def _cancel_pending_commands(self, reason: str) -> None:
+        if self._command_timeout is not None:
+            self._command_timeout.stop()
+            self._command_timeout.deleteLater()
+            self._command_timeout = None
+        callback, self._waiting = self._waiting, None
+        self._waiting_request_id = None
+        self._waiting_generation = None
+        self._waiting_submission = None
+        self._command_queue.clear()
+        if callback is not None:
+            QTimer.singleShot(0, lambda: callback(None, reason))
+
+
+def _publish_capture_pair(
+    image_path: Path, metadata_path: Path, image: bytes, metadata: bytes
+) -> None:
+    """Publish a PNG and its sidecar without overwriting or leaving half a pair."""
+    if image_path == metadata_path:
+        raise ValueError("Capture image and metadata destinations must be different")
+    image_fd: int | None = None
+    metadata_fd: int | None = None
+    image_created = False
+    metadata_created = False
+    try:
+        image_fd = _reserve_exclusive(image_path)
+        image_created = True
+        metadata_fd = _reserve_exclusive(metadata_path)
+        metadata_created = True
+        with os.fdopen(image_fd, "wb", closefd=True) as target:
+            image_fd = None
+            target.write(image)
+            target.flush()
+        with os.fdopen(metadata_fd, "wb", closefd=True) as target:
+            metadata_fd = None
+            target.write(metadata)
+            target.flush()
+    except OSError as publication_error:
+        if image_fd is not None:
+            os.close(image_fd)
+        if metadata_fd is not None:
+            os.close(metadata_fd)
+        cleanup_errors: list[str] = []
+        for created, path in (
+            (metadata_created, metadata_path),
+            (image_created, image_path),
+        ):
+            if created:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    cleanup_errors.append(f"{path}: {cleanup_error}")
+        if cleanup_errors:
+            raise OSError(
+                f"Capture publication failed ({publication_error}); rollback incomplete: "
+                + "; ".join(cleanup_errors)
+            ) from publication_error
+        raise
+
+
+def _reserve_exclusive(path: Path) -> int:
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

@@ -13,9 +13,41 @@ from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from fnx_spine_forge.desktop.contracts import Tool
-from fnx_spine_forge.desktop.viewer_page import AssetSelection, SpineViewerPage
+from fnx_spine_forge.desktop.viewer_page import (
+    AssetSelection,
+    SpineViewerPage,
+    _publish_capture_pair,
+)
 from fnx_spine_forge.desktop.window import MainWindow
 from fnx_spine_forge.viewer.protocol import Command
+
+
+def test_capture_pair_rejects_existing_sidecar_without_leaving_partial_png(
+    tmp_path: Path,
+) -> None:
+    image = tmp_path / "frame.png"
+    sidecar = tmp_path / "frame.capture.json"
+    sidecar.write_text("preserve", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        _publish_capture_pair(image, sidecar, b"png", b"metadata")
+
+    assert not image.exists()
+    assert sidecar.read_text(encoding="utf-8") == "preserve"
+
+
+def test_capture_pair_publishes_both_files_exclusively(tmp_path: Path) -> None:
+    image = tmp_path / "frame.png"
+    sidecar = tmp_path / "frame.capture.json"
+
+    _publish_capture_pair(image, sidecar, b"png", b"metadata")
+
+    assert image.read_bytes() == b"png"
+    assert sidecar.read_bytes() == b"metadata"
+    with pytest.raises(FileExistsError):
+        _publish_capture_pair(image, sidecar, b"replacement", b"replacement")
+    assert image.read_bytes() == b"png"
+    assert sidecar.read_bytes() == b"metadata"
 
 
 @pytest.mark.skipif(
