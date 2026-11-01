@@ -67,6 +67,9 @@ APIs or modules.
   cooperative thread-safe cancellation.
 - `bundle.py`: B1/B2 orchestration and selected-bundle transactions. Qualification
   still belongs to B2.
+- `AssetSetConverter`: validates each staged atlas geometry schema against the
+  exact Spine version read from its paired skeleton before migration and after
+  every route hop. Generic B1 atlas parsing alone is not runtime compatibility.
 - `packaging.py`: package construction, measured texture dependencies, deterministic
   archives, final validation and publication receipts.
 - `atomic_io.py`: shared staging/path checks and native exclusive file/directory
@@ -85,3 +88,38 @@ wire constants are explicitly distinct from configured operational limits.
 Every new public contract is checked by `tests/b3_contracts.py`. Installed clients
 receive PEP 561 type information. There are no `Any` suppressions or missing-import
 silencers. Checked FFI/unpack narrowing is limited to native integer/float formats.
+
+## Desktop conversion composition (B5-A partial)
+
+`desktop.services.DesktopServices` is the typed composition boundary for desktop
+inspection and conversion calls. It delegates bundle transactions to
+`BundleService`, skeleton parsing and migration to `SkeletonConverter`, atlas
+parsing and migration to `AtlasConverter`, and standalone file publication to
+the exclusive atomic writer. It does not own a second migration graph or infer
+binary conversion qualification from runtime recognition. Capability records
+carry the backend's immutable `QualificationResult`; experimental conversion is
+an explicit operation argument.
+
+The Qt window submits finite inspection and conversion request variants to the
+shared `JobController`. Worker results carry operation-specific inspection or
+conversion records. Atlas patch selection is explicit because the atlas format
+does not independently identify an exact source patch. Bundle ambiguity choices
+come from typed backend diagnostic context and are reinspected with
+`DependencyMappings`.
+
+Standalone skeleton and atlas bytes are validated before the shared exclusive
+atomic publisher runs. Its optional `before_publish` callback is a
+backward-compatible cooperative cancellation checkpoint. A completed atomic
+publication is reported as success even if a later cancellation request arrives.
+The controller rejects duplicate normalized destinations and retains bounded
+terminal job state while releasing worker resources. Each job owns the
+thread-safe cancellation token passed into cooperative backend operations. Window
+close is deferred through terminal Qt signals rather than synchronously waiting
+in `closeEvent`.
+
+B5-A acceptance has 19 Qt integration tests and an installed-wheel GUI workflow
+smoke for all three converters. Native Cocoa screenshots and the retained
+offscreen renders are stored under `docs/evidence/B5_A/`. A cancellation-after-
+inspection checkpoint ensures cancelled inspections do not report stale success
+or backend errors. See `B5_A_REPORT.md` for the remaining deterministic
+source/fault and publication-race cases and the release decision.
