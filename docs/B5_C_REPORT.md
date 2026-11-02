@@ -8,7 +8,7 @@
 
 - `fnx_spine_forge.spec` and `scripts/build_macos_app.sh` build a PyInstaller 6.16.0 macOS arm64 `.app` with the existing PySide6 6.10.3 runtime.
 - The app contains Qt WebEngine and its helper/resources, B4 viewer assets, runtime manifest, binary admission policy, and conversion qualification evidence. Frozen resource lookup handles macOS `Contents/Resources` and the PyInstaller framework root.
-- Artifact: `dist/FNX Spine Forge.app` (497 MB). Executable SHA-256: `9dea53451ee95ef3d5d92d8927827437b33aa34692340234bf4e9fd542e61bdd`. `codesign --verify --deep --strict` passes with an ad hoc signature. The app is not Developer ID signed or notarized.
+- Artifact: `dist/FNX Spine Forge.app` (497 MB). Executable SHA-256: `a57a3c763d78b4e0721ce41ef4ccd2cd4787a87ec08b65cf1e24bbf4beededb4`. `codesign --verify --deep --strict` passes with an ad hoc signature. The app is not Developer ID signed or notarized.
 - Launch from the packaged executable reached Qt/WebEngine startup. This is launch-only evidence; packaged conversion, playback, capture, comparison, offline workflow, rejection paths and repeated exit are not qualified.
 - Public distribution remains subject to Spine runtime redistribution permissions and signing/notarization obligations. This build does not establish those rights.
 

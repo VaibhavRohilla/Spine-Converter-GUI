@@ -1,35 +1,17 @@
-# PyInstaller onedir macOS application. Qt's own hook collects WebEngine helpers,
-# Qt frameworks and resources; package data adds B4 viewer and backend policy files.
-from PyInstaller.utils.hooks import collect_all
-
-qt_datas = []
-qt_binaries = []
-qt_hiddenimports = []
-for qt_module in (
-    "PySide6.QtCore",
-    "PySide6.QtGui",
-    "PySide6.QtWidgets",
-    "PySide6.QtNetwork",
-    "PySide6.QtWebChannel",
-    "PySide6.QtWebEngineCore",
-    "PySide6.QtWebEngineWidgets",
-):
-    module_datas, module_binaries, module_hiddenimports = collect_all(qt_module)
-    qt_datas += module_datas
-    qt_binaries += module_binaries
-    qt_hiddenimports += module_hiddenimports
+# PyInstaller's maintained PySide6 hooks collect imported Qt modules and the
+# WebEngine helper/process resources. Add only application-owned data here.
 
 a = Analysis(
     ["packaging/desktop_entry.py"],
     pathex=["src"],
-    binaries=qt_binaries,
-    datas=qt_datas + [
+    binaries=[],
+    datas=[
         ("src/fnx_spine_forge/viewer/web", "fnx_spine_forge/viewer/web"),
         ("src/fnx_spine_forge/viewer/runtime_manifest.json", "fnx_spine_forge/viewer"),
         ("src/fnx_spine_forge/viewer/trusted_binary.json", "fnx_spine_forge/viewer"),
         ("src/fnx_spine_forge/conversion/qualification_evidence.json", "fnx_spine_forge/conversion"),
     ],
-    hiddenimports=qt_hiddenimports + ["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"],
+    hiddenimports=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
