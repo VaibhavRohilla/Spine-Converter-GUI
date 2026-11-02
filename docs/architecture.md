@@ -151,3 +151,22 @@ Desktop resources are resolved by the typed
 `desktop.resources.ApplicationResources` locator. The macOS arm64 PyInstaller
 configuration is `fnx_spine_forge.spec`; its acceptance gaps are tracked in
 [`B5_C_REPORT.md`](B5_C_REPORT.md).
+
+## Desktop converter version state (B6-A)
+
+Each converter keeps detected source evidence in its inspection result and the
+selected destination version in independent window state. A converter refresh
+never repopulates destination candidates. Candidate rows are projected from
+backend `TargetInspection`, `ConversionCapability`, and atlas route/capability
+records; route registration, experimental authorization and qualification
+remain distinct. Conversion jobs carry the exact selected target and the
+backend validates output using that target. Replacing a source clears the old
+target and source-bound authorizations, then requires selection from the new
+inspection result. Standalone atlases remain inspectable without patch evidence;
+the atlas candidate view explains that exact source evidence is needed before
+qualification or conversion.
+
+Bundle dependency mappings resolve canonical members of the inspected folder or
+ZIP. Native external-file location cannot create a valid mapping under this
+contract; external texture import requires an explicit backend-owned source
+selection/mapping extension and must not be simulated in the UI.

@@ -13,7 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QComboBox
 from test_rc1_qualification import subset
 
@@ -557,6 +557,92 @@ def test_atlas_ui_converts_exact_supported_fixture_route(
     reparsed = parse_atlas(output.read_bytes())
     assert reparsed.pages and reparsed.regions
     assert source.exists()
+    window.close()
+
+
+def test_skeleton_target_is_independent_and_survives_refresh_and_worker_completion(
+    application: QApplication, tmp_path: Path
+) -> None:
+    window = MainWindow()
+    page = window.tool_pages[Tool.SKELETON]
+    source = Path("tests/fixtures/spine38/golden_ingot.json").resolve()
+    if not source.exists():
+        source = Path("tests/fixtures/binary/official42/powerup-ess.json").resolve()
+    window._load_source(Tool.SKELETON, str(source))
+    _wait(window, application)
+    assert window._skeleton is not None
+    detected = window._skeleton.version
+    assert detected == "3.8.75"
+    assert "4.2.43" in {capability.target_version for capability in window._skeleton_capabilities}
+    assert page.target.currentText() == detected
+    assert page.target.findText("4.2.43") >= 0
+    page.target.setCurrentText("4.2.43")
+    assert window._selected_target(Tool.SKELETON) == "4.2.43"
+    assert window._skeleton.version == detected
+    window._refresh_controls(Tool.SKELETON)
+    assert page.target.currentText() == "4.2.43"
+
+    # A separate worker completion must not mutate this converter's destination.
+    atlas_source = Path("tests/fixtures/spine38/golden_ingot.atlas").resolve()
+    window._load_source(Tool.ATLAS, str(atlas_source))
+    _wait(window, application)
+    assert window._selected_target(Tool.SKELETON) == "4.2.43"
+
+    output = tmp_path / "selected-target.json"
+    window._outputs[Tool.SKELETON] = output
+    page.destination.setText(str(output))
+    page.experimental.setChecked(True)
+    page.source_risk.setChecked(True)
+    page.format.addItem(SkeletonFormat.JSON.value)
+    page.format.setCurrentText(SkeletonFormat.JSON.value)
+    window._convert(Tool.SKELETON)
+    _wait(window, application)
+    converted = window.services.inspect_skeleton(output)
+    assert converted.version == "4.2.43"
+    assert window._skeleton.version == detected
+    window.close()
+
+
+def test_source_replacement_resets_target_and_requalifies(
+    application: QApplication, tmp_path: Path
+) -> None:
+    window = MainWindow()
+    page = window.tool_pages[Tool.SKELETON]
+    source = Path("tests/fixtures/spine38/golden_ingot.json").resolve()
+    replacement = tmp_path / "replacement.json"
+    replacement.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    window._load_source(Tool.SKELETON, str(source))
+    _wait(window, application)
+    page.target.setCurrentText("4.2.43")
+    page.experimental.setChecked(True)
+    window._load_source(Tool.SKELETON, str(replacement))
+    assert window._selected_target(Tool.SKELETON) == ""
+    assert not page.experimental.isChecked()
+    _wait(window, application)
+    assert window._skeleton is not None and window._skeleton.version == "3.8.75"
+    assert window._selected_target(Tool.SKELETON) == "3.8.75"
+    window.close()
+
+
+def test_standalone_atlas_inspection_keeps_targets_unavailable_without_source_evidence(
+    application: QApplication, tmp_path: Path
+) -> None:
+    window = MainWindow()
+    page = window.tool_pages[Tool.ATLAS]
+    source = tmp_path / "standalone.atlas"
+    source.write_bytes(Path("tests/fixtures/spine38/golden_ingot.atlas").read_bytes())
+    window._load_source(Tool.ATLAS, str(source))
+    _wait(window, application)
+    assert window._atlas is not None
+    assert window._atlas_version is None
+    assert page.target.count() > 0
+    assert page.target.currentText() == ""
+    unavailable = next(
+        i for i in range(page.target.count()) if page.target.itemText(i) == "4.2.43"
+    )
+    assert "evidence required" in page.target.itemData(
+        unavailable, Qt.ItemDataRole.ToolTipRole
+    )
     window.close()
 
 

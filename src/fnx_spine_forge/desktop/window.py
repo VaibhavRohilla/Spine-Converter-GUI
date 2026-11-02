@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QDropEvent,
     QKeySequence,
     QResizeEvent,
+    QStandardItemModel,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..binary import BinaryCodecRegistry
 from ..bundle_models import (
     BundleInspection,
     BundleState,
@@ -148,16 +150,22 @@ class ToolPage(QWidget):
         self.controls = QFrame()
         controls = QVBoxLayout(self.controls)
         row = QHBoxLayout()
+        self.source_version = QLabel("Not inspected")
+        self.source_version.setAccessibleName("Detected source Spine version")
+        self.source_version.setObjectName("muted")
+        self.source_format = QLabel("—")
+        self.source_format.setAccessibleName("Detected source format")
+        self.source_format.setObjectName("muted")
         self.target = QComboBox()
         self.target.setAccessibleName("Target Spine version")
+        self.target.setEditable(False)
         self.version_policy = QComboBox()
         self.version_policy.setAccessibleName("Atlas source version")
         self.version_policy.setVisible(tool is Tool.ATLAS)
-        self.version_policy.addItem("Choose source patch…", "")
         if tool is Tool.ATLAS:
+            self.version_policy.addItem("Not selected · inspect only", "")
             for version in DesktopServices.atlas_source_versions():
                 self.version_policy.addItem(version, version)
-        self.version_policy.addItem("Choose source patch…", "")
         self.format = QComboBox()
         self.format.setAccessibleName("Output format")
         self.destination = QLabel("No output selected")
@@ -165,9 +173,16 @@ class ToolPage(QWidget):
         self.destination.setWordWrap(True)
         self.destination.setMinimumWidth(120)
         self.output_button = QPushButton("Output…")
-        row.addWidget(QLabel("Target"))
+        row.addWidget(QLabel("Source version"))
+        row.addWidget(self.source_version)
+        self.source_format_label = QLabel("Source format")
+        row.addWidget(self.source_format_label)
+        row.addWidget(self.source_format)
+        row.addWidget(QLabel("Target version"))
         row.addWidget(self.target)
-        row.addWidget(QLabel("Source patch"))
+        self.source_patch_label = QLabel("Source patch")
+        self.source_patch_label.setVisible(tool is Tool.ATLAS)
+        row.addWidget(self.source_patch_label)
         row.addWidget(self.version_policy)
         row.addWidget(QLabel("Format"))
         row.addWidget(self.format)
@@ -202,6 +217,9 @@ class ToolPage(QWidget):
         self.experimental.setVisible(tool is not Tool.ATLAS)
         self.source_risk.setVisible(tool is not Tool.ATLAS)
         self.format.setVisible(tool is not Tool.ATLAS)
+        self.version_policy.setVisible(tool is Tool.ATLAS)
+        self.source_format_label.setVisible(tool is not Tool.ATLAS)
+        self.source_format.setVisible(tool is not Tool.ATLAS)
         self.validate_button.setEnabled(False)
         self.convert_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
@@ -228,6 +246,7 @@ class MainWindow(QMainWindow):
         self._active: dict[Tool, UUID] = {}
         self._job_tools: dict[UUID, Tool] = {}
         self._source: dict[Tool, Path] = {}
+        self._selected_targets: dict[Tool, str] = {}
         self._outputs: dict[Tool, Path] = {}
         self._inspection: BundleInspection | None = None
         self._skeleton: CanonicalSkeleton | None = None
@@ -240,6 +259,7 @@ class MainWindow(QMainWindow):
         self._viewer_shutdown_complete = False
         self._last_bundle_result: tuple[str, ...] = ()
         self._last_bundle_selection: str | None = None
+        self._target_bundle_selection: tuple[str, ...] = ()
         self._request_generation: dict[UUID, tuple[Tool, int]] = {}
         self._requests: dict[UUID, JobRequest] = {}
         self.setWindowTitle("FNX Spine Forge")
@@ -334,7 +354,7 @@ class MainWindow(QMainWindow):
             )
             page.intake.dropped.connect(self._path_callback(tool))
             page.target.currentTextChanged.connect(self._text_callback(tool))
-            page.format.currentTextChanged.connect(self._text_callback(tool))
+            page.format.currentTextChanged.connect(self._format_changed_callback(tool))
             page.experimental.toggled.connect(self._authorization_callback(tool))
             page.output_button.clicked.connect(self._button_callback(self._choose_output, tool))
             page.convert_button.clicked.connect(self._button_callback(self._convert, tool))
@@ -395,13 +415,68 @@ class MainWindow(QMainWindow):
         return invoke
 
     def _text_callback(self, tool: Tool) -> Callable[[str], None]:
-        def invoke(_text: str) -> None:
-            if tool is Tool.SKELETON and self._skeleton is not None:
-                self._refresh_controls(tool)
-                return
+        def invoke(text: str) -> None:
+            self._selected_targets[tool] = text
+            if tool is Tool.SKELETON:
+                self._refresh_skeleton_formats()
             self._refresh_controls(tool)
 
         return invoke
+
+    def _refresh_skeleton_formats(self) -> None:
+        if self._skeleton is None:
+            return
+        page = self.tool_pages[Tool.SKELETON]
+        selected_format = page.format.currentText()
+        formats = self.services.skeleton_output_formats(
+            self._skeleton,
+            self._selected_target(Tool.SKELETON),
+            experimental=page.experimental.isChecked(),
+        )
+        if (
+            not formats
+            and page.experimental.isChecked()
+            and self.services.skeletons.planner.structural_plan(
+                self._skeleton.version, self._selected_target(Tool.SKELETON)
+            ).route
+        ):
+            formats = (SkeletonFormat.JSON,)
+        page.format.blockSignals(True)
+        page.format.clear()
+        page.format.addItems([output_format.value for output_format in formats])
+        if not formats and self._selected_target(Tool.SKELETON) == self._skeleton.version:
+            page.format.addItem(SkeletonFormat.JSON.value)
+            if any(
+                capability.version == self._skeleton.version and capability.encode
+                for capability in BinaryCodecRegistry().capabilities()
+            ):
+                page.format.addItem(SkeletonFormat.BINARY.value)
+        if selected_format in [page.format.itemText(i) for i in range(page.format.count())]:
+            page.format.setCurrentText(selected_format)
+        elif page.format.count():
+            page.format.setCurrentIndex(0)
+        page.format.blockSignals(False)
+
+    def _format_changed_callback(self, tool: Tool) -> Callable[[str], None]:
+        def invoke(_format: str) -> None:
+            self._refresh_controls(tool)
+
+        return invoke
+
+    def _target_changed_callback(self, tool: Tool) -> Callable[[int], None]:
+        def invoke(index: int) -> None:
+            page = self.tool_pages[tool]
+            value = page.target.currentText() if index >= 0 else ""
+            if value:
+                self._selected_targets[tool] = value
+            self._refresh_controls(tool)
+            if tool is Tool.SKELETON:
+                self._refresh_skeleton_formats()
+
+        return invoke
+
+    def _selected_target(self, tool: Tool) -> str:
+        return self._selected_targets.get(tool, "")
 
     def _authorization_callback(self, tool: Tool) -> Callable[[bool], None]:
         def refresh(_authorized: bool) -> None:
@@ -418,16 +493,7 @@ class MainWindow(QMainWindow):
         )
         if self._atlas is None:
             return
-        current_target = page.target.currentText()
-        page.target.blockSignals(True)
-        page.target.clear()
-        targets = list(self.services.atlas_targets(self._atlas_version or ""))
-        page.target.addItems(targets)
-        if current_target in targets:
-            page.target.setCurrentText(current_target)
-        elif targets:
-            page.target.setCurrentText(targets[0])
-        page.target.blockSignals(False)
+        self._refresh_target_candidates(Tool.ATLAS)
         self._refresh_controls(Tool.ATLAS)
 
     def _selection_callback(self, tool: Tool) -> Callable[[], None]:
@@ -472,7 +538,12 @@ class MainWindow(QMainWindow):
             return
         if self._source.get(tool) != path:
             self._reset_inspection(tool)
+            self._selected_targets.pop(tool, None)
+            self.tool_pages[tool].experimental.setChecked(False)
+            self.tool_pages[tool].source_risk.setChecked(False)
         self._source[tool] = path
+        self.tool_pages[tool].source_version.setText("Inspecting…")
+        self.tool_pages[tool].source_format.setText(path.suffix.lstrip(".").upper() or "Folder")
         self.source_label.setText(str(path))
         self.source_label.setToolTip(str(path))
         self.status.setText("Inspecting source in background…")
@@ -505,6 +576,7 @@ class MainWindow(QMainWindow):
             self._atlas_version = None
             page.version_policy.setCurrentIndex(0)
             page.target.clear()
+            self._selected_targets.pop(tool, None)
             self.inspector_title.setText("INSPECTOR")
             self.inspector_details.setText("Inspecting atlas pages and regions…")
         else:
@@ -538,8 +610,9 @@ class MainWindow(QMainWindow):
     def _refresh_controls(self, tool: Tool) -> None:
         page = self.tool_pages[tool]
         source = self._source.get(tool)
-        target = page.target.currentText()
+        target = self._selected_targets.get(tool, "")
         qualified = False
+        route_available = False
         if tool is Tool.BUNDLE and self._inspection is not None:
             selected: list[str] = [item.text(0) for item in page.tree.selectedItems()]
             if not selected:
@@ -548,58 +621,39 @@ class MainWindow(QMainWindow):
                     for bundle in self._inspection.manifest.bundles
                     if self._inspection.states[bundle.bundle_id] is BundleState.READY
                 ][:1]
+            selection_key = tuple(selected)
+            if selection_key != self._target_bundle_selection:
+                self._target_bundle_selection = selection_key
+                self._refresh_target_candidates(Tool.BUNDLE)
+                target = self._selected_targets.get(tool, "")
             qualified = any(
                 (row := self._inspection.targets.get(bundle, {}).get(target)) is not None
                 and row.qualification.qualified
                 for bundle in selected
             )
-            page.target.blockSignals(True)
-            current = target
-            page.target.clear()
-            versions = sorted({v for rows in self._inspection.targets.values() for v in rows})
-            page.target.addItems(versions)
-            fallback = versions[0] if versions else ""
-            page.target.setCurrentText(current if current in versions else fallback)
-            page.target.blockSignals(False)
+            route_available = bool(selected) and all(
+                (row := self._inspection.targets.get(bundle, {}).get(target)) is not None
+                and bool(row.route)
+                for bundle in selected
+            )
         elif tool is Tool.SKELETON and self._skeleton is not None:
-            selected_format = page.format.currentText()
             capability = self._skeleton_capabilities
-            allowed = {
-                entry.target_version
+            qualified = target == self._skeleton.version or any(
+                entry.target_version == target and entry.qualification.qualified
                 for entry in capability
-                if entry.qualification.qualified or page.experimental.isChecked()
-            }
-            qualified = target == self._skeleton.version or target in allowed
-            page.target.blockSignals(True)
-            current = target
-            page.target.clear()
-            target_versions = [self._skeleton.version, *sorted(allowed)]
-            page.target.addItems(target_versions)
-            page.target.setCurrentText(
-                current if current in target_versions else self._skeleton.version
             )
-            page.target.blockSignals(False)
-            formats = self.services.skeleton_output_formats(
-                self._skeleton,
-                page.target.currentText(),
-                experimental=page.experimental.isChecked(),
+            route_available = target == self._skeleton.version or (
+                self._skeleton is not None
+                and bool(
+                    self.services.skeletons.planner.structural_plan(
+                        self._skeleton.version, target
+                    ).route
+                )
             )
-            page.format.blockSignals(True)
-            page.format.clear()
-            page.format.addItems([f.value for f in formats])
-            if selected_format in [f.value for f in formats]:
-                page.format.setCurrentText(selected_format)
-            page.format.blockSignals(False)
         elif tool is Tool.ATLAS and self._atlas is not None and self._atlas_version:
             atlas_capability = self.services.atlas_capability(self._atlas_version, target)
             qualified = atlas_capability.qualification.qualified
-            page.target.blockSignals(True)
-            current = target
-            page.target.clear()
-            atlas_targets = list(self.services.atlas_targets(self._atlas_version))
-            page.target.addItems(atlas_targets)
-            page.target.setCurrentText(current if current in atlas_targets else "")
-            page.target.blockSignals(False)
+            route_available = target in self.services.atlas_targets(self._atlas_version)
         unresolved = False
         if tool is Tool.BUNDLE and self._inspection is not None:
             chosen_ids = [item.text(0) for item in page.tree.selectedItems()]
@@ -613,7 +667,7 @@ class MainWindow(QMainWindow):
                 self._inspection.states.get(bundle_id) is not BundleState.READY
                 for bundle_id in chosen_ids
             )
-        authorized = page.experimental.isChecked() or qualified
+        authorized = qualified or (page.experimental.isChecked() and route_available)
         output = self._outputs.get(tool)
         extension_matches = True
         if output is not None and tool is Tool.SKELETON:
@@ -649,11 +703,133 @@ class MainWindow(QMainWindow):
             and inspected
             and output is not None
             and authorized
+            and bool(target)
             and extension_matches
             and tool not in self._active
             and not unresolved
             and self.jobs.accepting
         )
+
+    def _refresh_target_candidates(self, tool: Tool) -> None:
+        """Render backend candidates without replacing a user's selected target."""
+        page = self.tool_pages[tool]
+        selected = self._selected_targets.get(tool, "")
+        candidates: list[tuple[str, str, bool]] = []
+        if tool is Tool.BUNDLE and self._inspection is not None:
+            versions = sorted({v for rows in self._inspection.targets.values() for v in rows})
+            for version in versions:
+                selected_ids = [
+                    bundle_id
+                    for item in page.tree.selectedItems()
+                    if (bundle_id := item.text(0)) in self._inspection.targets
+                ]
+                if not selected_ids:
+                    selected_ids = [
+                        bundle.bundle_id
+                        for bundle in self._inspection.manifest.bundles
+                        if self._inspection.states[bundle.bundle_id] is BundleState.READY
+                    ][:1]
+                matching = [
+                    targets[version]
+                    for bundle_id, targets in self._inspection.targets.items()
+                    if bundle_id in selected_ids and version in targets
+                ]
+                qualified = bool(matching) and all(row.qualification.qualified for row in matching)
+                executable = bool(matching) and all(bool(row.route) for row in matching)
+                diagnostics: list[str] = []
+                for row in matching:
+                    for diagnostic in row.qualification.missing_evidence:
+                        if diagnostic not in diagnostics:
+                            diagnostics.append(diagnostic)
+                reason = "Qualified" if qualified else "; ".join(diagnostics)
+                if not reason:
+                    reason = (
+                        "Registered route requires experimental authorization"
+                        if executable
+                        else "No registered route for selected source"
+                    )
+                candidates.append(
+                    (version, reason, qualified or (page.experimental.isChecked() and executable))
+                )
+        elif tool is Tool.SKELETON and self._skeleton is not None:
+            candidates.append((self._skeleton.version, "Same-version serialization", True))
+            for capability in self._skeleton_capabilities:
+                q = capability.qualification
+                reason = "Qualified" if q.qualified else "; ".join(q.missing_evidence)
+                if not reason:
+                    reason = "Registered route requires experimental authorization"
+                candidates.append(
+                    (
+                        capability.target_version,
+                        reason,
+                        q.qualified or page.experimental.isChecked(),
+                    )
+                )
+        elif tool is Tool.ATLAS and self._atlas is not None:
+            source_versions = (
+                (self._atlas_version,)
+                if self._atlas_version is not None
+                else self.services.atlas_source_versions()
+            )
+            by_target: dict[str, tuple[str, bool]] = {}
+            for source_version in source_versions:
+                for version in self.services.atlas_targets(source_version):
+                    if self._atlas_version is None:
+                        by_target[version] = (
+                            "Source version evidence required to qualify this route",
+                            False,
+                        )
+                        continue
+                    capability = self.services.atlas_capability(source_version, version)
+                    q = capability.qualification
+                    reason = "Qualified" if q.qualified else "; ".join(q.missing_evidence)
+                    if not reason:
+                        reason = "Registered route requires experimental authorization"
+                    enabled = q.qualified or page.experimental.isChecked()
+                    previous = by_target.get(version)
+                    if previous is None or (enabled and not previous[1]):
+                        by_target[version] = (reason, enabled)
+            candidates.extend(
+                (version, reason, enabled)
+                for version, (reason, enabled) in sorted(by_target.items())
+            )
+        page.target.blockSignals(True)
+        page.target.clear()
+        for version, reason, enabled in candidates:
+            status = (
+                "Qualified"
+                if reason == "Qualified"
+                else "Experimental"
+                if enabled
+                else "Unavailable"
+            )
+            page.target.addItem(version)
+            index = page.target.count() - 1
+            page.target.setItemData(index, f"{status}: {reason}", Qt.ItemDataRole.ToolTipRole)
+            model = page.target.model()
+            model_item = model.item(index) if isinstance(model, QStandardItemModel) else None
+            if model_item is not None:
+                model_item.setEnabled(enabled)
+        selected_index = next(
+            (i for i in range(page.target.count()) if page.target.itemText(i) == selected), -1
+        )
+        has_selectable_candidate = any(enabled for _, _, enabled in candidates)
+        if selected_index >= 0:
+            page.target.setCurrentIndex(selected_index)
+            self._selected_targets[tool] = selected
+        elif page.target.count() and not selected and has_selectable_candidate:
+            page.target.setCurrentIndex(0)
+            self._selected_targets[tool] = page.target.currentText()
+        else:
+            page.target.setCurrentIndex(-1)
+        page.target.blockSignals(False)
+        if selected_index < 0 and selected:
+            self._selected_targets.pop(tool, None)
+            self._show_problem(
+                "TARGET_SELECTION_INVALIDATED",
+                f"The selected target {selected} is not applicable to this source. "
+                "Choose a new target from the current backend candidates.",
+            )
 
     def _convert(self, tool: Tool) -> None:
         page = self.tool_pages[tool]
@@ -671,7 +847,10 @@ class MainWindow(QMainWindow):
         if not inspected:
             self._show_problem("SOURCE_NOT_INSPECTED", "Inspect a valid source before conversion.")
             return
-        target = page.target.currentText()
+        target = self._selected_target(tool)
+        if not target:
+            self._show_problem("TARGET_REQUIRED", "Select an available destination version.")
+            return
         if tool is Tool.BUNDLE:
             selected_values: list[str] = []
             for item in page.tree.selectedItems():
@@ -903,7 +1082,12 @@ class MainWindow(QMainWindow):
                 self._close_if_idle()
                 return
             self._atlas = value.atlas
-            self._populate_atlas(value.atlas, self._source[tool])
+            source = (
+                request.source
+                if isinstance(request, AtlasInspectionJob)
+                else self._source[tool]
+            )
+            self._populate_atlas(value.atlas, source)
         elif isinstance(value, SkeletonConversionResult):
             self.status.setText(f"Conversion published: {value.destination}")
             page.open_output_button.setEnabled(True)
@@ -967,6 +1151,10 @@ class MainWindow(QMainWindow):
     def _populate_bundle(self, inspection: BundleInspection) -> None:
         page = self.tool_pages[Tool.BUNDLE]
         page.tree.clear()
+        detected = sorted(
+            {version for bundle in inspection.manifest.bundles for version in bundle.versions}
+        )
+        page.source_version.setText(", ".join(detected) if detected else "Unavailable")
         self.problems.clear()
         self.problems_toggle.setChecked(False)
         for bundle in inspection.manifest.bundles:
@@ -1003,6 +1191,7 @@ class MainWindow(QMainWindow):
         page.format.clear()
         page.format.addItem("ZIP", PackageContainer.ZIP.value)
         page.format.addItem("Folder", PackageContainer.FOLDER.value)
+        self._refresh_target_candidates(Tool.BUNDLE)
         self.status.setText(f"Discovered {len(inspection.manifest.bundles)} logical bundles")
         self._refresh_controls(Tool.BUNDLE)
 
@@ -1023,6 +1212,10 @@ class MainWindow(QMainWindow):
             QTreeWidgetItem(["Feature categories", "Detected", ", ".join(features), ""])
         )
         self.inspector_title.setText(f"Skeleton {skeleton.version}")
+        page.source_version.setText(skeleton.version)
+        page.source_format.setText(
+            self._source[Tool.SKELETON].suffix.lstrip(".").upper()
+        )
         self.inspector_details.setText(
             f"Format: {self._source[Tool.SKELETON].suffix.lstrip('.').upper()}\n"
             f"Bones: {len(skeleton.bones)}\nSlots: {len(skeleton.slots)}\n"
@@ -1031,21 +1224,42 @@ class MainWindow(QMainWindow):
         )
         page.target.blockSignals(True)
         page.target.clear()
-        versions = [skeleton.version, *(c.target_version for c in self._skeleton_capabilities)]
-        candidate_versions = [
-            version
-            for version in versions
-            if version == skeleton.version
-            or any(
-                capability.target_version == version
-                and (capability.qualification.qualified or page.experimental.isChecked())
-                for capability in self._skeleton_capabilities
+        previous_target = self._selected_targets.get(Tool.SKELETON)
+        page.target.addItem(skeleton.version)
+        page.target.setItemData(
+            0, "Same-version serialization", Qt.ItemDataRole.ToolTipRole
+        )
+        for capability in self._skeleton_capabilities:
+            qualification = capability.qualification
+            qualified = qualification.qualified
+            reason = (
+                "Qualified"
+                if qualified
+                else "; ".join(qualification.missing_evidence)
+                or "Registered route requires experimental authorization"
             )
-        ]
-        page.target.addItems(candidate_versions)
-        page.target.setCurrentText(skeleton.version)
+            page.target.addItem(capability.target_version)
+            index = page.target.count() - 1
+            page.target.setItemData(
+                index,
+                f"{'Qualified' if qualified else 'Experimental or unavailable'}: {reason}",
+                Qt.ItemDataRole.ToolTipRole,
+            )
+            model = page.target.model()
+            model_item = model.item(index) if isinstance(model, QStandardItemModel) else None
+            if model_item is not None:
+                model_item.setEnabled(qualified or page.experimental.isChecked())
+        candidate_versions = [page.target.itemText(i) for i in range(page.target.count())]
+        previous_target = self._selected_targets.get(Tool.SKELETON)
+        selected_target = (
+            previous_target if previous_target in candidate_versions else skeleton.version
+        )
+        page.target.setCurrentText(selected_target)
+        self._selected_targets[Tool.SKELETON] = selected_target
         page.target.blockSignals(False)
+        self._selected_targets[Tool.SKELETON] = selected_target
         self.status.setText(f"Inspected skeleton · Spine {skeleton.version}")
+        self._refresh_skeleton_formats()
         self._refresh_controls(Tool.SKELETON)
 
     def _populate_atlas(self, atlas: CanonicalAtlas, source: Path) -> None:
@@ -1084,12 +1298,13 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError):
             detected_versions = ()
         detected = detected_versions[0] if len(detected_versions) == 1 else None
+        page.source_version.setText(detected or "Unavailable · atlas has no patch metadata")
         if detected in self.services.atlas_source_versions():
             page.version_policy.setCurrentText(detected)
         self.inspector_title.setText(
-            f"Atlas · source patch detected from associated skeleton: {detected}"
+            f"Atlas · source version detected from associated skeleton: {detected}"
             if detected is not None
-            else "Atlas · exact source patch is not encoded independently"
+            else "Atlas · source version evidence unavailable"
         )
         self.inspector_details.setText(
             f"Pages: {len(atlas.pages)}\nRegions: {len(atlas.regions)}\n"
@@ -1110,15 +1325,12 @@ class MainWindow(QMainWindow):
         self._atlas_version = (
             selected_version if selected_version in self.services.atlas_source_versions() else None
         )
-        if self._atlas_version is not None:
-            page.target.addItems(list(self.services.atlas_targets(self._atlas_version)))
-        if self._atlas_version is None:
-            page.target.clear()
         page.target.blockSignals(False)
+        self._refresh_target_candidates(Tool.ATLAS)
         self.status.setText(
-            "Atlas parsed; source patch detected from associated skeleton"
+            "Atlas parsed; source version detected from associated skeleton"
             if detected is not None
-            else "Atlas parsed; source patch evidence is unavailable"
+            else "Atlas parsed; choose a source version only when converting"
         )
         self._refresh_controls(Tool.ATLAS)
 
@@ -1235,6 +1447,7 @@ class MainWindow(QMainWindow):
         page = self.tool_pages[tool]
         selected = page.tree.selectedItems()
         if tool is Tool.BUNDLE and selected and self._inspection:
+            self._refresh_target_candidates(Tool.BUNDLE)
             item = selected[0]
             label = item.text(0)
             bundle = next(
@@ -1242,6 +1455,9 @@ class MainWindow(QMainWindow):
                 None,
             )
             if bundle:
+                page.source_version.setText(
+                    ", ".join(bundle.versions) if bundle.versions else "Unavailable"
+                )
                 dependencies = "\n".join(
                     f"{dependency.status.value}: {dependency.requested} → "
                     f"{dependency.resolved or 'unresolved'}"
