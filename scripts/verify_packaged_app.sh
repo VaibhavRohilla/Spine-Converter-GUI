@@ -47,6 +47,14 @@ app_pid=$!
 status=0
 wait "$app_pid" || status=$?
 
+if [[ "$status" -eq 0 ]]; then
+  codesign --verify --deep --strict --verbose=4 "$app_path"
+  codesign --verify --deep --strict --verbose=4 \
+    "$app_path/Contents/Frameworks/PySide6/Qt/lib/QtWebEngineCore.framework"
+  codesign --verify --deep --strict --verbose=4 \
+    "$app_path/Contents/Frameworks/PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A/Helpers/QtWebEngineProcess.app"
+fi
+
 final_b4_hash="$(shasum -a 256 "$b4_report" | awk '{print $1}')"
 if [[ "$final_b4_hash" != "$b4_hash" ]]; then
   echo "Frozen B4 browser report changed during acceptance" >&2

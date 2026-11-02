@@ -448,8 +448,10 @@ class SpineViewerPage(QWidget):
             self._show_error("VIEWER_ADMISSION_FAILED", value.error)
             return
         assets = value.assets
-        if assets is None or not assets or not all(
-            isinstance(asset, ViewerAssetSet) for asset in assets
+        if (
+            assets is None
+            or not assets
+            or not all(isinstance(asset, ViewerAssetSet) for asset in assets)
         ):
             self._show_error("VIEWER_ADMISSION_FAILED", "Viewer preparation returned no asset set.")
             return
@@ -552,9 +554,7 @@ class SpineViewerPage(QWidget):
         if self._ready:
             if not self._native_styles_applied:
                 self._native_styles_applied = True
-                self.page.runJavaScript(
-                    "document.body.classList.add('qt-host')"
-                )
+                self.page.runJavaScript("document.body.classList.add('qt-host')")
             self._set_controls(True)
             self.status.setText("Spine runtime READY · official WebGL playback active")
             self._render_info(info)
@@ -572,11 +572,7 @@ class SpineViewerPage(QWidget):
         self.inspector.setVisible(not comparison)
 
     def _apply_comparison_styles(self) -> None:
-        if (
-            not self._comparison_mode
-            or self._comparison_styles_applied
-            or self._server is None
-        ):
+        if not self._comparison_mode or self._comparison_styles_applied or self._server is None:
             return
         generation = self._load_generation
 
@@ -1012,10 +1008,25 @@ class SpineViewerPage(QWidget):
     def _renderer_terminated(self, status: object, code: object) -> None:
         self._ready = False
         self._set_controls(False)
+        self._cancel_pending_commands("Qt WebEngine renderer terminated")
+        servers = [
+            server for server in (self._server, self._disposing_server) if server is not None
+        ]
+        self._server = None
+        self._disposing_server = None
+        self._session_id = None
+        self._dispose_request_id = None
+        self._dispose_session_id = None
+        self._dispose_poll_count = 0
+        for index, server in enumerate(servers):
+            if all(server is not prior for prior in servers[:index]):
+                self._close_old_server(server)
         self._show_error(
             "WEBENGINE_RENDERER_TERMINATED",
             f"Qt renderer stopped ({status}, {code}); reload to create a fresh session.",
         )
+        if self._shutting_down:
+            self._release_webengine()
 
     def _dispose_host(self) -> None:
         old_server = self._server
@@ -1293,9 +1304,7 @@ def _reserve_exclusive(path: Path) -> int:
     return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 
 
-def _matches_disposal(
-    reply: JSONDocument, request_id: str | None, session_id: str | None
-) -> bool:
+def _matches_disposal(reply: JSONDocument, request_id: str | None, session_id: str | None) -> bool:
     return (
         request_id is not None
         and session_id is not None

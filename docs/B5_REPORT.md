@@ -2,9 +2,9 @@
 
 ## Status
 
-**B5 PARTIAL — DESKTOP FUNCTIONAL, RELEASE UNQUALIFIED.** A standalone macOS arm64 app now builds and launches, and existing Python/browser/native viewer verification passes. Full packaged-app acceptance, converter reliability closure, renderer failure recovery and resource stability qualification remain incomplete. See [`B5_C_REPORT.md`](B5_C_REPORT.md).
+**B5 CLOSED — RESTRICTED MACOS ENGINEERING RELEASE.** The packaged macOS arm64 application passes the conversion, authentic Spine runtime, playback/capture, two-session comparison, controlled side-failure, shutdown, bounded resource, and strict code-signature gates. Native Qt 4.1 playback/capture and renderer recovery, existing B4 browser tests, and targeted Python reliability tests pass. See [`B5_C_REPORT.md`](B5_C_REPORT.md) for exact evidence, artifact hash, measured budgets, and remaining public-distribution restrictions.
 
-The converter pages use the existing B1/B2/B3 services through `DesktopServices`. The Spine Viewer embeds the existing B4 official WebGL frontend through a local capability-protected server and an isolated Qt WebEngine profile. See `docs/B5_B_REPORT.md` for the exact partial decision and remaining gates. This report makes no B5-B completion or production-release claim.
+This is an internal engineering release. It is ad hoc signed, not Developer ID signed or notarized, and does not establish Spine runtime redistribution rights. B4's approved-binary digest boundary remains unchanged.
 
 ## Desktop architecture
 
@@ -14,18 +14,6 @@ The converter pages use the existing B1/B2/B3 services through `DesktopServices`
 - `desktop.window` provides bundle dependency selection, skeleton format controls, explicit atlas source patch selection, diagnostics, validation and output-location actions.
 - `desktop.viewer_page` owns the B4 WebEngine host, typed command sequencing, runtime state, playback/camera/debug controls, pose and PNG capture, and entry into the B4 two-session comparison host.
 
-## Qualification and publication boundaries
-
-Bundle diagnostics and candidate paths come from backend inspection context. Mapping selections are passed back as `DependencyMappings` and reinspected. The UI does not infer a filename association or choose the first candidate.
-
-Skeleton format and destination suffix must agree. Qualified Powerup 4.2.22 JSON to binary uses the registered writer and decodes the produced bytes before publication. Binary to JSON uses the registered decoder and validates the JSON. Experimental 4.2.43 remains behind explicit authorization.
-
-Atlas files do not independently identify an exact source patch. The user selects the patch; the backend checks its exact route and reparses converted output. Texture pages are reported from AtlasConverter metadata; texture payloads are not repacked.
-
-Standalone file publication runs a job-owned cancellation checkpoint immediately before exclusive atomic publication. A successful publication is never relabeled cancelled or removed. BundleService uses its cooperative cancellation contract. An operation already inside a noninterruptible backend call can only stop at the next safe boundary.
-
 ## Verification and evidence
 
-Current B5-A verification results and limitations are recorded in `docs/B5_A_REPORT.md`. Offscreen screenshots are under `docs/evidence/B5_A/offscreen/`; native Cocoa screenshots are under `docs/evidence/B5_A/native/`. B5-B native viewer screenshots are under `docs/evidence/B5_B/native/`. The B4 regression verifier passes, and generated timing changes to frozen B4 evidence are restored.
-
-The installed-wheel converter smoke passed for all three converter workflows. B5-B's source-tree Qt WebEngine playback/capture, five-runtime initialization, comparison and Bundle/Atlas handoff tests pass. The installed wheel also loads a real 4.2 skeleton, captures a PNG and disposes its WebEngine session. B5-B's remaining gates are listed in `docs/B5_B_REPORT.md`; the prior B5-A native screenshots remain under `docs/evidence/B5_A/native/` and are not B5-B evidence. Commit IDs are recorded after publication.
+The packaged artifacts were launched outside the repository by the existing opt-in harness. Real comparison captures, reports and checksums are documented in `B5_C_REPORT.md`; temporary raw artifacts are under `/tmp/fnx-spine-forge-qa.sixkF1/output`. The B4 browser evidence hash was preserved and generated B4 timing/evidence changes were excluded from the B5 commit. B5-A and B5-B historical reports remain historical records and are not claims about this final B5-C run.

@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import signal
+import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -147,10 +150,59 @@ def test_desktop_host_selects_each_additional_official_runtime(family: str) -> N
     page = SpineViewerPage()
     page.resize(1100, 700)
     page.show()
+    started = time.monotonic()
     page.load_selection(Path("viewer/fixtures") / family, "spineboy-pro.json")
     wait_for_ready(app, page)
     assert f"official {family}@" in page.runtime.text(), page.runtime.text()
     assert page.animations.count() > 0
+    assert page._session_id is not None
+    if family == "4.1":
+        assert "official 4.1@4.1.56" in page.runtime.text()
+        replies: list[tuple[object, str | None]] = []
+        page._command(
+            Command.SET_ANIMATION,
+            {"name": "walk", "mix": 0},
+            lambda result, error: replies.append((result, error)),
+        )
+        wait_for_reply(app, page, replies)
+        assert replies[-1][1] is None
+        initial: list[tuple[object, str | None]] = []
+        page._command(
+            Command.CAPTURE_POSE,
+            {},
+            lambda result, error: initial.append((result, error)),
+        )
+        wait_for_reply(app, page, initial)
+        page._command(
+            Command.PLAY,
+            {},
+            lambda result, error: replies.append((result, error)),
+        )
+        wait_for_reply(app, page, replies, 2)
+        advanced: list[tuple[object, str | None]] = []
+        QTimer.singleShot(
+            200,
+            lambda: page._command(
+                Command.CAPTURE_POSE,
+                {},
+                lambda result, error: advanced.append((result, error)),
+            ),
+        )
+        wait_for_reply(app, page, advanced)
+        assert advanced[-1][1] is None
+        assert advanced[-1][0] != initial[-1][0]
+        capture: list[tuple[object, str | None]] = []
+        page._command(
+            Command.CAPTURE_FRAME,
+            {},
+            lambda result, error: capture.append((result, error)),
+        )
+        wait_for_reply(app, page, capture)
+        result, error = capture[-1]
+        assert error is None and isinstance(result, dict)
+        data_url = result.get("png")
+        assert isinstance(data_url, str) and data_url.startswith("data:image/png;base64,")
+        assert time.monotonic() - started < 45
     shutdown_page(app, page)
 
 
@@ -180,6 +232,37 @@ def test_rapid_reload_cancels_capture_and_disposes_exact_session() -> None:
     assert page._server is not None
     assert page._disposing_server is None
     assert replies == [(None, "Viewer session replaced")]
+    shutdown_page(app, page)
+
+
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_renderer_process_termination_recovers_on_fresh_viewer_session() -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    page.resize(1100, 700)
+    page.show()
+    page.load_selection(Path("viewer/fixtures/4.2"), "spineboy-pro.json")
+    wait_for_ready(app, page)
+    previous_session = page._session_id
+    deadline = time.monotonic() + 10
+    renderers: list[int] = []
+    while time.monotonic() < deadline and not renderers:
+        renderers = _qt_renderer_processes(os.getpid())
+        if not renderers:
+            app.processEvents()
+            time.sleep(0.1)
+    assert renderers, "Qt WebEngine renderer child process was not found"
+    os.kill(renderers[0], signal.SIGKILL)
+    wait_for_status(app, page, "WEBENGINE_RENDERER_TERMINATED")
+    assert not page._ready
+
+    page.load_selection(Path("viewer/fixtures/4.2"), "spineboy-pro.json")
+    wait_for_ready(app, page)
+    assert page._session_id is not None and page._session_id != previous_session
+    assert "official 4.2@4.2.43" in page.runtime.text()
     shutdown_page(app, page)
 
 
@@ -245,11 +328,13 @@ def test_desktop_comparison_uses_two_official_runtime_sessions() -> None:
         app,
         page,
         layout,
-        lambda value: isinstance(json.loads(value), list)
-        and len(json.loads(value)) == 2
-        and json.loads(value)[0]["w"] > 0
-        and json.loads(value)[1]["x"] > json.loads(value)[0]["x"]
-        and abs(json.loads(value)[1]["y"] - json.loads(value)[0]["y"]) < 2,
+        lambda value: (
+            isinstance(json.loads(value), list)
+            and len(json.loads(value)) == 2
+            and json.loads(value)[0]["w"] > 0
+            and json.loads(value)[1]["x"] > json.loads(value)[0]["x"]
+            and abs(json.loads(value)[1]["y"] - json.loads(value)[0]["y"]) < 2
+        ),
     )
 
     ready: list[str] = []
@@ -385,12 +470,8 @@ def test_atlas_converter_handoff_loads_selected_compatible_skeleton(
     output_folder = tmp_path / "published-atlas-set"
     output_folder.mkdir()
     fixture = Path("tests/fixtures/spine38")
-    (output_folder / "golden_ingot.json").write_bytes(
-        (fixture / "golden_ingot.json").read_bytes()
-    )
-    (output_folder / "golden_ingot.png").write_bytes(
-        (fixture / "golden_ingot.png").read_bytes()
-    )
+    (output_folder / "golden_ingot.json").write_bytes((fixture / "golden_ingot.json").read_bytes())
+    (output_folder / "golden_ingot.png").write_bytes((fixture / "golden_ingot.png").read_bytes())
     window = MainWindow()
     window.show()
     window.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
@@ -448,9 +529,7 @@ def wait_for_ready(app: QApplication, page: SpineViewerPage) -> None:
     timer = QTimer()
     timer.setInterval(50)
     timer.timeout.connect(
-        lambda: loop.quit()
-        if page._ready or page.status.text().startswith("VIEWER_")
-        else None
+        lambda: loop.quit() if page._ready or page.status.text().startswith("VIEWER_") else None
     )
     timer.start()
     QTimer.singleShot(45_000, loop.quit)
@@ -485,6 +564,35 @@ def read_js(page: SpineViewerPage, script: str, values: list[str]) -> None:
     page.page.runJavaScript(
         script, lambda value: values.append(value) if isinstance(value, str) else None
     )
+
+
+def _qt_renderer_processes(parent_pid: int) -> list[int]:
+    result = subprocess.run(
+        ["ps", "-axo", "pid=,ppid=,command="],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rows: dict[int, tuple[int, str]] = {}
+    for line in result.stdout.splitlines():
+        parts = line.strip().split(maxsplit=2)
+        if len(parts) == 3:
+            rows[int(parts[0])] = (int(parts[1]), parts[2])
+    descendants = {parent_pid}
+    changed = True
+    while changed:
+        changed = False
+        for pid, (parent, _command) in rows.items():
+            if parent in descendants and pid not in descendants:
+                descendants.add(pid)
+                changed = True
+    return [
+        pid
+        for pid in descendants
+        if pid in rows
+        and "QtWebEngineProcess" in rows[pid][1]
+        and "--type=renderer" in rows[pid][1]
+    ]
 
 
 def wait_for_value(

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -21,8 +22,15 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 
 from ..binary import BinaryCodecRegistry
 from ..desktop.contracts import Tool
+from ..desktop.viewer_page import AssetSelection
 from ..desktop.window import MainWindow
-from ..json_types import JSONDocument, decode_json_object, encode_json
+from ..json_types import (
+    JSONDocument,
+    decode_json_array,
+    decode_json_object,
+    encode_json,
+    is_document,
+)
 from ..parsers import parse_atlas
 from ..viewer.protocol import Command
 
@@ -50,6 +58,8 @@ class Arguments:
 
 
 _ACTIVE_WINDOW: MainWindow | None = None
+_MAX_MAIN_RSS_BYTES = 1_500_000_000
+_MAX_PROCESS_TREE_RSS_BYTES = 3_000_000_000
 
 
 class _PathAction(argparse.Action):
@@ -120,8 +130,71 @@ def _viewer_command(window: MainWindow, command: Command, payload: JSONDocument)
     return value
 
 
+def _read_javascript(window: MainWindow, script: str) -> object:
+    values: list[object] = []
+    window.viewer_page.page.runJavaScript(script, values.append)
+    _wait_until(lambda: bool(values), 5_000, "Qt JavaScript result")
+    return values[-1]
+
+
+def _two_ready_sessions(value: str) -> bool:
+    try:
+        sessions = _decode_object_array(value, "comparison sessions")
+    except ValueError:
+        return False
+    if len(sessions) != 2:
+        return False
+    for session in sessions:
+        info = session.get("info")
+        if not is_document(info) or info.get("state") != "READY":
+            return False
+    return True
+
+
+def _decode_object_array(value: str, context: str) -> list[JSONDocument]:
+    rows = decode_json_array(value, context)
+    documents: list[JSONDocument] = []
+    for row in rows:
+        if not is_document(row):
+            raise ValueError(f"{context} contains a non-object row")
+        documents.append(row)
+    return documents
+
+
+def _one_viewer_session_active(window: MainWindow) -> bool:
+    server = window.viewer_page._server
+    return server is not None and len(server.manager.sessions) == 1
+
+
+def _wait_javascript(
+    window: MainWindow,
+    script: str,
+    predicate: Callable[[object], bool],
+    description: str,
+    timeout_ms: int = 60_000,
+) -> object:
+    values: list[object] = []
+    timer = QTimer()
+    timer.setInterval(100)
+    timer.timeout.connect(lambda: window.viewer_page.page.runJavaScript(script, values.append))
+    timer.start()
+    try:
+        _wait_until(lambda: bool(values) and predicate(values[-1]), timeout_ms, description)
+        return values[-1]
+    finally:
+        timer.stop()
+
+
 def _accept(args: Arguments, report_path: Path) -> AcceptanceReport:
     global _ACTIVE_WINDOW
+    budgets: dict[str, object] = {
+        "main_rss_bytes": _MAX_MAIN_RSS_BYTES,
+        "process_tree_rss_bytes": _MAX_PROCESS_TREE_RSS_BYTES,
+        "active_workers_after_close": 0,
+        "callbacks_after_close": 0,
+        "local_server_after_close": False,
+        "sessions_after_close": 0,
+    }
     executable = Path(sys.executable).resolve()
     fixture_root = Path(args.fixtures).resolve()
     output = Path(args.output).resolve()
@@ -131,9 +204,10 @@ def _accept(args: Arguments, report_path: Path) -> AcceptanceReport:
         "cwd": str(Path.cwd()),
         "fixture_root": str(fixture_root),
         "checks": [],
-        "measurements": {},
+        "measurements": {"acceptance_budgets": budgets},
         "failure": None,
     }
+    _write_report(report_path, report)
 
     def record(name: str, detail: str, status: str = "PASS") -> None:
         report["checks"].append({"name": name, "status": status, "detail": detail})
@@ -452,6 +526,197 @@ def _accept(args: Arguments, report_path: Path) -> AcceptanceReport:
         )
     record("viewer_spine_4_3_runtime_ready", viewer.runtime.text())
 
+    compare_started = time.monotonic()
+    viewer.load_comparison(
+        (
+            AssetSelection(fixture_root / "viewer38", "spineboy-pro.json"),
+            AssetSelection(fixture_root / "viewer42", "spineboy-pro.json"),
+        )
+    )
+    comparison_frames = _wait_javascript(
+        window,
+        "JSON.stringify(Array.from(document.querySelectorAll('#sessions iframe')).map(f=>"
+        "({sessionId:f.contentWindow?.fnxViewer?.sessionId ?? null,"
+        "info:f.contentWindow?.fnxViewer?.info() ?? null})))",
+        lambda value: isinstance(value, str) and _two_ready_sessions(value),
+        "two independent comparison sessions READY",
+    )
+    if not isinstance(comparison_frames, str):
+        raise RuntimeError("comparison session state was not JSON")
+    ready_sessions = _decode_object_array(comparison_frames, "comparison session state")
+    left_info = ready_sessions[0].get("info") if ready_sessions else None
+    right_info = ready_sessions[1].get("info") if len(ready_sessions) > 1 else None
+    if (
+        len(ready_sessions) != 2
+        or not is_document(left_info)
+        or not is_document(right_info)
+        or left_info.get("family") != "3.8"
+        or right_info.get("family") != "4.2"
+        or ready_sessions[0].get("sessionId") == ready_sessions[1].get("sessionId")
+    ):
+        raise RuntimeError(
+            f"comparison did not create independent expected runtimes: {ready_sessions}"
+        )
+    _wait_javascript(
+        window,
+        "document.querySelector('#comparison button')?.disabled === false",
+        lambda value: value is True,
+        "shared animation control enabled",
+    )
+    _read_javascript(
+        window,
+        "(() => {document.querySelector('#comparison button')?.click();return true})()",
+    )
+    _wait_javascript(
+        window,
+        "document.querySelector('#comparison [aria-label=\"Shared animation\"]')"
+        "?.options.length ?? 0",
+        lambda value: isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value > 0,
+        "shared animation selection",
+    )
+    _read_javascript(
+        window,
+        "(() => {const s=document.querySelector('#comparison [aria-label=\"Shared animation\"]');"
+        "s.selectedIndex=0;s.dispatchEvent(new Event('change',{bubbles:true}));return true})()",
+    )
+    _read_javascript(
+        window,
+        "(() => {const b=[...document.querySelectorAll('#comparison button')].find(x=>"
+        "x.textContent==='Capture pair and difference');b?.click();return true})()",
+    )
+    difference_text = _wait_javascript(
+        window,
+        "document.querySelector('#comparison pre')?.textContent ?? ''",
+        lambda value: isinstance(value, str) and "FRAMES_CAPTURED_NOT_VISUALLY_VERIFIED" in value,
+        "paired frame capture and pixel difference",
+        30_000,
+    )
+    if not isinstance(difference_text, str):
+        raise RuntimeError("comparison difference result was not text")
+    difference = decode_json_object(difference_text, "comparison result")
+    metrics = difference.get("metrics")
+    if (
+        difference.get("status") != "FRAMES_CAPTURED_NOT_VISUALLY_VERIFIED"
+        or not is_document(metrics)
+        or not isinstance(metrics.get("meanAbsoluteError"), (int, float))
+        or not isinstance(metrics.get("changedPixels"), int)
+    ):
+        raise RuntimeError(f"comparison metadata was incomplete: {difference}")
+
+    _read_javascript(
+        window,
+        "(() => {const frames=Array.from(document.querySelectorAll('#sessions iframe'));"
+        "Promise.all(frames.map(f=>f.contentWindow.fnxViewer.captureFrame())).then(c=>"
+        "window.__fnxQaPairCaptures=c);return true})()",
+    )
+    captures_value = _wait_javascript(
+        window,
+        "window.__fnxQaPairCaptures ? JSON.stringify(window.__fnxQaPairCaptures) : ''",
+        lambda value: isinstance(value, str) and value.startswith("[{") and len(value) > 1000,
+        "paired comparison capture metadata",
+        30_000,
+    )
+    if not isinstance(captures_value, str):
+        raise RuntimeError("paired capture did not return serialized metadata")
+    captures = _decode_object_array(captures_value, "paired captures")
+    if len(captures) != 2:
+        raise RuntimeError("paired comparison capture returned the wrong frame count")
+    for index, capture in enumerate(captures):
+        data_url = capture.get("png")
+        digest = capture.get("sha256")
+        if not isinstance(data_url, str) or not isinstance(digest, str):
+            raise RuntimeError("paired capture omitted its image or digest")
+        png, width, height = _png_info(data_url)
+        if hashlib.sha256(png).hexdigest() != digest:
+            raise RuntimeError("paired capture digest does not match its PNG")
+        (output / f"comparison-{index}-frame.png").write_bytes(png)
+        metadata: JSONDocument = {key: value for key, value in capture.items() if key != "png"}
+        metadata["sha256"] = digest
+        (output / f"comparison-{index}-frame.capture.json").write_text(
+            json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        if width < 64 or height < 64:
+            raise RuntimeError("comparison frame dimensions are below the capture budget")
+    (output / "comparison-difference.json").write_text(difference_text, encoding="utf-8")
+    record(
+        "packaged_two_session_comparison_and_paired_capture",
+        f"runtimes=3.8/4.2; duration={difference.get('leftDuration')}/"
+        f"{difference.get('rightDuration')}; "
+        f"difference={metrics}; elapsed_seconds={time.monotonic() - compare_started:.3f}",
+    )
+
+    right_session_id = ready_sessions[1].get("sessionId")
+    failure_state = _read_javascript(
+        window,
+        "(() => {const f=document.querySelectorAll('#sessions iframe');"
+        "f[0].contentWindow.fnxViewer.dispose();return JSON.stringify({"
+        "left:f[0].contentWindow.fnxViewer.state,right:f[1].contentWindow.fnxViewer.state,"
+        "rightSession:f[1].contentWindow.fnxViewer.sessionId,"
+        "rightFamily:f[1].contentWindow.fnxViewer.info().family})})()",
+    )
+    if not isinstance(failure_state, str):
+        raise RuntimeError("controlled one-side comparison failure returned no state")
+    failed_comparison = decode_json_object(failure_state, "controlled comparison failure")
+    if (
+        failed_comparison.get("left") != "DISPOSED"
+        or failed_comparison.get("right") not in {"READY", "PAUSED"}
+        or failed_comparison.get("rightSession") != right_session_id
+        or failed_comparison.get("rightFamily") != "4.2"
+    ):
+        raise RuntimeError(f"left-side failure corrupted the right session: {failed_comparison}")
+    _read_javascript(
+        window,
+        "(() => {const f=document.querySelectorAll('#sessions iframe')[1];"
+        "f.contentWindow.fnxViewer.captureFrame().then("
+        "c=>window.__fnxQaRightCapture=c);return true})()",
+    )
+    right_capture = _wait_javascript(
+        window,
+        "window.__fnxQaRightCapture?.sha256 ?? ''",
+        lambda value: isinstance(value, str) and len(value) == 64,
+        "right session capture after left failure",
+        15_000,
+    )
+    if not isinstance(right_capture, str):
+        raise RuntimeError("right-side session stopped capturing after left-side failure")
+    record(
+        "packaged_comparison_left_failure_preserves_right_session",
+        f"left={failed_comparison['left']}; right={failed_comparison['right']}; "
+        f"session={right_session_id}; capture_sha256={right_capture}",
+    )
+    viewer.load_selection(fixture_root / "viewer42", "spineboy-pro.json")
+    _wait_until(lambda: viewer._ready, 60_000, "viewer recovery after comparison failure")
+    if not _one_viewer_session_active(window):
+        raise RuntimeError("comparison sessions were not disposed before viewer recovery")
+    record("comparison_sessions_disposed_before_recovery", "one fresh session active")
+
+    process_tree_rss, child_process_count = _process_tree_metrics(os.getpid())
+    main_rss = _rss_bytes(os.getpid())
+    active_sessions_before_shutdown = (
+        len(viewer._server.manager.sessions) if viewer._server is not None else 0
+    )
+    report["measurements"].update(
+        {
+            "main_rss_bytes_before_shutdown": main_rss,
+            "process_tree_rss_bytes_before_shutdown": process_tree_rss,
+            "child_processes_before_shutdown": child_process_count,
+            "active_sessions_before_shutdown": active_sessions_before_shutdown,
+            "active_jobs_before_shutdown": window.jobs.active_count,
+            "viewer_callbacks_before_shutdown": int(viewer._waiting is not None)
+            + len(viewer._command_queue),
+            "viewer_server_owned_before_shutdown": viewer._server is not None,
+        }
+    )
+    if (
+        main_rss is None
+        or main_rss > _MAX_MAIN_RSS_BYTES
+        or process_tree_rss is None
+        or process_tree_rss > _MAX_PROCESS_TREE_RSS_BYTES
+    ):
+        raise RuntimeError("packaged stability memory usage exceeded its predeclared budget")
+
     shutdown_complete: list[bool] = []
     viewer.shutdownFinished.connect(lambda: shutdown_complete.append(True))
     window.close()
@@ -466,15 +731,11 @@ def _accept(args: Arguments, report_path: Path) -> AcceptanceReport:
         "active_workers_after_shutdown": window.jobs.active_count
         + viewer._pool.activeThreadCount(),
         "local_server_owned_after_shutdown": viewer._server is not None,
-        "webengine_children_rss_bytes_before_exit": _process_tree_rss(os.getpid()),
+        "webengine_children_rss_bytes_after_shutdown": _process_tree_metrics(os.getpid())[0],
+        "webengine_child_processes_after_shutdown": _process_tree_metrics(os.getpid())[1],
+        "active_sessions_after_shutdown": 0 if viewer._server is None else "owned",
         "tracked_webgl_resources": "not exposed by current production bridge",
-        "budgets": {
-            "main_rss_bytes": 1_500_000_000,
-            "process_tree_rss_bytes": 3_000_000_000,
-            "active_workers_after_close": 0,
-            "callbacks_after_close": 0,
-            "local_server_after_close": False,
-        },
+        "budgets": budgets,
     }
     if viewer._waiting is not None or viewer._command_queue or window.jobs.active_count:
         raise RuntimeError("active callbacks or conversion workers remained after app shutdown")
@@ -504,7 +765,7 @@ def _rss_bytes(pid: int) -> int | None:
         return None
 
 
-def _process_tree_rss(pid: int) -> int | None:
+def _process_tree_metrics(pid: int) -> tuple[int | None, int]:
     try:
         import subprocess
 
@@ -524,9 +785,12 @@ def _process_tree_rss(pid: int) -> int | None:
                 if parent in children and child not in children:
                     children.add(child)
                     changed = True
-        return sum(rows[child][1] * 1024 for child in children if child in rows)
+        return (
+            sum(rows[child][1] * 1024 for child in children if child in rows),
+            len(children) - 1,
+        )
     except (OSError, ValueError):
-        return None
+        return None, 0
 
 
 def _write_report(path: Path, report: AcceptanceReport) -> None:
