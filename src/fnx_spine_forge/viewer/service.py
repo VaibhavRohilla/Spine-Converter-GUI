@@ -3,10 +3,14 @@
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote
+
+from PIL import Image
 
 from ..atomic_io import stage_files
 from ..bundle import BundleService
@@ -36,6 +40,13 @@ class TextureResource:
     width: int
     height: int
     pma: bool
+    mime_type: str
+
+
+class ImageFormat(StrEnum):
+    PNG = "image/png"
+    JPEG = "image/jpeg"
+    WEBP = "image/webp"
 
 
 @dataclass(frozen=True)
@@ -199,10 +210,24 @@ class ViewerService:
         textures: dict[str, TextureResource] = {}
         pixel_count = 0
         for name, path in pages.items():
-            if not path.lower().endswith(".png"):
-                raise ValueError("UNSUPPORTED_RENDER_FEATURE: bounded PNG texture loading only")
-            info = validate_png(files[path], TextureLimits(max_dimension=8192, max_pixels=16777216))
-            pixel_count += info.width * info.height
+            content = files[path]
+            limits = TextureLimits(max_dimension=8192, max_pixels=16777216)
+            if content.startswith(b"\x89PNG\r\n\x1a\n"):
+                info = validate_png(content, limits)
+                width, height = info.width, info.height
+                image_format = ImageFormat.PNG
+            elif content.startswith(b"\xff\xd8\xff"):
+                width, height = _validate_raster(content, path, "JPEG", limits)
+                image_format = ImageFormat.JPEG
+            elif len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+                width, height = _validate_raster(content, path, "WEBP", limits)
+                image_format = ImageFormat.WEBP
+            else:
+                raise ValueError(
+                    f"UNSUPPORTED_RENDER_FEATURE: unsupported texture content for {path}; "
+                    "use PNG, JPEG or static WebP atlas pages"
+                )
+            pixel_count += width * height
             if pixel_count > 33554432:
                 raise ValueError("VIEWER_RESOURCE_LIMIT_EXCEEDED: total texture pixels")
             attributes = dict(records[name].attributes)
@@ -210,7 +235,7 @@ class ViewerService:
             if value not in ("true", "false"):
                 raise ValueError("ATLAS_LOAD_FAILED: invalid pma attribute")
             pma = value == "true" if pma_override is None else pma_override
-            textures[name] = TextureResource(path, info.width, info.height, pma)
+            textures[name] = TextureResource(path, width, height, pma, image_format.value)
         if runtime.family != "4.3" and len({t.pma for t in textures.values()}) != 1:
             raise ValueError("UNSUPPORTED_RENDER_FEATURE: mixed per-page alpha before 4.3")
         return ViewerAssetSet(
@@ -225,3 +250,38 @@ class ViewerService:
             is_binary,
             version == "3.8.75",
         )
+
+
+def _validate_raster(
+    content: bytes, path: str, expected_format: str, limits: TextureLimits
+) -> tuple[int, int]:
+    if len(content) > limits.max_bytes:
+        raise ValueError("VIEWER_RESOURCE_LIMIT_EXCEEDED: texture byte limit")
+    try:
+        with Image.open(BytesIO(content)) as image:
+            if image.format != expected_format:
+                raise ValueError("image format does not match its signature")
+            try:
+                image.seek(1)
+            except EOFError:
+                pass
+            else:
+                raise ValueError("animated images are not supported as atlas pages")
+            image.seek(0)
+            width, height = image.size
+            if (
+                width <= 0
+                or height <= 0
+                or width > limits.max_dimension
+                or height > limits.max_dimension
+                or width * height > limits.max_pixels
+            ):
+                raise ValueError("image dimensions exceed configured bounds")
+            image.verify()
+        # verify() checks container structure; a second open and load checks decoding.
+        with Image.open(BytesIO(content)) as decoded:
+            decoded.load()
+    except Exception as exc:
+        message = f"TEXTURE_DECODE_FAILED: invalid {expected_format} texture {path}: {exc}"
+        raise ValueError(message) from exc
+    return width, height

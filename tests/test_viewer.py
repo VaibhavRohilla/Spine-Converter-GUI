@@ -114,6 +114,65 @@ def test_b3_explicit_skin_atlas_mapping_and_pma():
     assert all(page.pma for page in asset.pages.values())
 
 
+@pytest.mark.parametrize(
+    ("image_format", "expected_mime"),
+    [("JPEG", "image/jpeg"), ("WEBP", "image/webp")],
+)
+def test_signature_detected_static_texture_formats_ignore_filename_extension(
+    tmp_path: Path, image_format: str, expected_mime: str
+) -> None:
+    source = FIXTURES / "4.2"
+    for name in ("spineboy-pro.json", "spineboy.atlas", "spineboy.png"):
+        (tmp_path / name).write_bytes((source / name).read_bytes())
+    before = (tmp_path / "spineboy.png").read_bytes()
+    image = Image.open(BytesIO(before)).convert("RGB")
+    output = BytesIO()
+    image.save(output, format=image_format)
+    payload = output.getvalue()
+    (tmp_path / "spineboy.png").write_bytes(payload)
+
+    asset = ViewerService().prepare(tmp_path, "spineboy-pro.json")
+
+    page = asset.pages["spineboy.png"]
+    assert page.mime_type == expected_mime
+    assert asset.files[page.path] == payload == (tmp_path / page.path).read_bytes()
+    assert payload != before
+    web_root = Path(__file__).resolve().parents[1] / "src/fnx_spine_forge/viewer/web"
+    server = ViewerServer((asset,), web_root)
+    try:
+        response = urlopen(server.start() + f"asset/0/{page.path}")
+        assert response.headers.get_content_type() == expected_mime
+        assert response.read() == payload
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"\xff\xd8\xffbroken", b"RIFF\x10\x00\x00\x00WEBPbroken"],
+)
+def test_corrupt_image_signatures_are_rejected(tmp_path: Path, payload: bytes) -> None:
+    source = FIXTURES / "4.2"
+    for name in ("spineboy-pro.json", "spineboy.atlas", "spineboy.png"):
+        (tmp_path / name).write_bytes((source / name).read_bytes())
+    (tmp_path / "spineboy.png").write_bytes(payload)
+
+    with pytest.raises(ValueError, match="TEXTURE_DECODE_FAILED"):
+        ViewerService().prepare(tmp_path, "spineboy-pro.json")
+
+
+def test_texture_pixel_limit_applies_to_decoded_jpeg(tmp_path: Path) -> None:
+    source = FIXTURES / "4.2"
+    for name in ("spineboy-pro.json", "spineboy.atlas"):
+        (tmp_path / name).write_bytes((source / name).read_bytes())
+    output = BytesIO()
+    Image.new("RGB", (8193, 2)).save(output, format="JPEG")
+    (tmp_path / "spineboy.png").write_bytes(output.getvalue())
+
+    with pytest.raises(ValueError, match="TEXTURE_DECODE_FAILED"):
+        ViewerService().prepare(tmp_path, "spineboy-pro.json")
+
+
 def test_cancellation_and_limits_before_publication():
     token = CancellationToken()
     token.cancel()

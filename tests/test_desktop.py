@@ -542,7 +542,6 @@ def test_atlas_ui_converts_exact_supported_fixture_route(
     window._load_source(Tool.ATLAS, str(source))
     _wait(window, application)
     assert window._atlas is not None
-    page.version_policy.setCurrentText("3.8.75")
     assert window._atlas_version == "3.8.75"
     target = "4.2.43"
     assert ("3.8.75", target) in EXACT_ROUTE_PAIRS

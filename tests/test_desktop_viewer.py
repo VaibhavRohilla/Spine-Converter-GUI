@@ -5,16 +5,19 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import signal
 import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from PySide6.QtCore import QEventLoop, QTimer
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog
 
+from fnx_spine_forge.bundle_models import DependencyMappings
 from fnx_spine_forge.desktop.contracts import Tool
 from fnx_spine_forge.desktop.viewer_page import (
     AssetSelection,
@@ -24,6 +27,7 @@ from fnx_spine_forge.desktop.viewer_page import (
 )
 from fnx_spine_forge.desktop.window import MainWindow
 from fnx_spine_forge.viewer.protocol import Command
+from fnx_spine_forge.viewer.service import BinarySelection
 
 
 def test_capture_pair_rejects_existing_sidecar_without_leaving_partial_png(
@@ -61,6 +65,98 @@ def test_disposal_ack_requires_matching_request_and_session() -> None:
     assert not _matches_disposal(reply, "capture-1", "session-1")
     assert not _matches_disposal(reply, "dispose-1", "session-2")
     assert not _matches_disposal(reply, None, "session-1")
+
+
+@pytest.mark.parametrize("container", ("folder", "json", "zip"))
+def test_open_asset_uses_b1_to_discover_skeleton_without_filename_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, container: str
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    fixture = Path("viewer/fixtures/4.2")
+    folder = tmp_path / "export"
+    folder.mkdir()
+    for name in ("spineboy-pro.json", "spineboy.atlas", "spineboy.png"):
+        shutil.copyfile(fixture / name, folder / name)
+    if container == "folder":
+        selected = folder
+        expected_source: Path = folder
+    elif container == "json":
+        selected = folder / "spineboy-pro.json"
+        expected_source = folder
+    else:
+        selected = tmp_path / "export.zip"
+        with ZipFile(selected, "w") as archive:
+            for path in folder.iterdir():
+                archive.write(path, path.name)
+        expected_source = selected
+
+    page = SpineViewerPage()
+    prepared: list[tuple[object, str]] = []
+    monkeypatch.setattr(
+        page,
+        "load_selection",
+        lambda source, bundle_id, binary=None, mappings=None: prepared.append(
+            (source, bundle_id, binary, mappings)
+        ),
+    )
+    monkeypatch.setattr(
+        QInputDialog,
+        "getItem",
+        lambda _parent, _title, _label, items, _index, _editable: (items[0], True),
+    )
+    page.open_asset(selected)
+
+    assert prepared == [(expected_source, "spineboy-pro.json", None, DependencyMappings())]
+    assert page.source.text().endswith("spineboy-pro.json") or container == "zip"
+    page.shutdown()
+    app.processEvents()
+
+
+def test_open_approved_binary_discovers_version_and_atlas_automatically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    binary_path = Path("viewer/fixtures/4.2/spineboy-pro.skel").resolve()
+    prepared: list[tuple[object, str, BinarySelection | None, DependencyMappings | None]] = []
+    monkeypatch.setattr(
+        page,
+        "load_selection",
+        lambda source, bundle_id, binary=None, mappings=None: prepared.append(
+            (source, bundle_id, binary, mappings)
+        ),
+    )
+
+    page.open_asset(binary_path)
+
+    assert prepared == [
+        (
+            binary_path.parent,
+            "spineboy-pro.skel",
+            BinarySelection("4.2.22", "spineboy.atlas"),
+            DependencyMappings(),
+        )
+    ]
+    page.shutdown()
+    app.processEvents()
+
+
+def test_open_unapproved_binary_is_rejected_before_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    binary_path = tmp_path / "unknown.skel"
+    binary_path.write_bytes(b"not an approved skeleton")
+    prepared: list[object] = []
+    monkeypatch.setattr(page, "load_selection", lambda *values: prepared.append(values))
+
+    page.open_asset(binary_path)
+
+    assert not prepared
+    assert "UNTRUSTED_BINARY_DISABLED" in page.status.text()
+    page.shutdown()
+    app.processEvents()
 
 
 @pytest.mark.skipif(
@@ -203,6 +299,48 @@ def test_desktop_host_selects_each_additional_official_runtime(family: str) -> N
         data_url = result.get("png")
         assert isinstance(data_url, str) and data_url.startswith("data:image/png;base64,")
         assert time.monotonic() - started < 45
+    shutdown_page(app, page)
+
+
+@pytest.mark.parametrize("image_format", ("JPEG", "WEBP"))
+@pytest.mark.skipif(
+    os.environ.get("FNX_RUN_QT_WEBENGINE") != "1",
+    reason="requires a graphical Qt WebEngine session",
+)
+def test_webengine_renders_signature_detected_texture_formats(
+    tmp_path: Path, image_format: str
+) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    fixture = Path("viewer/fixtures/4.2")
+    for name in ("spineboy-pro.json", "spineboy.atlas", "spineboy.png"):
+        shutil.copyfile(fixture / name, tmp_path / name)
+    encoded = BytesIO()
+    with Image.open(tmp_path / "spineboy.png") as image:
+        image.convert("RGB").save(encoded, format=image_format)
+    (tmp_path / "spineboy.png").write_bytes(encoded.getvalue())
+
+    app = QApplication.instance() or QApplication([])
+    page = SpineViewerPage()
+    page.resize(1280, 800)
+    page.show()
+    page.load_selection(tmp_path, "spineboy-pro.json")
+    wait_for_ready(app, page)
+    assert page.animations.count() > 0
+    assert page.inspector.toPlainText()
+
+    replies: list[tuple[object, str | None]] = []
+    page._command(Command.CAPTURE_FRAME, {}, lambda result, error: replies.append((result, error)))
+    wait_for_reply(app, page, replies)
+    capture, error = replies[-1]
+    assert error is None
+    assert isinstance(capture, dict)
+    encoded_capture = capture.get("png")
+    assert isinstance(encoded_capture, str)
+    assert encoded_capture.startswith("data:image/png;base64,")
+    assert len(base64.b64decode(encoded_capture.partition(",")[2], validate=True)) > 1000
     shutdown_page(app, page)
 
 
@@ -405,15 +543,14 @@ def test_desktop_admission_reports_missing_textures_and_rejects_unapproved_binar
         Path("tests/fixtures/spine38/golden_ingot.atlas").read_bytes()
     )
     page.load_selection(incomplete, "golden_ingot.json")
-    wait_for_status(app, page, "TEXTURE_MISSING")
+    wait_for_status(app, page, "Texture page “golden_ingot.png” is missing")
 
     unapproved = tmp_path / "unapproved"
     unapproved.mkdir()
     (unapproved / "generated.skel").write_bytes(b"FNX generated binary")
     page.load_selection(unapproved, "generated.skel")
-    wait_for_status(app, page, "UNTRUSTED_BINARY_DISABLED")
+    wait_for_status(app, page, "The asset could not be admitted")
     assert page._server is None
-    assert "VIEWER_ADMISSION_FAILED" in page.status.text()
     shutdown_page(app, page)
 
 

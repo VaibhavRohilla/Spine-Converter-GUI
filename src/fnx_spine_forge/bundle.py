@@ -193,11 +193,21 @@ class BundleService:
             with AssetSource(origin, self.inspection_config.source_limits) as reader:
                 texture_diagnostics: list[Diagnostic] = []
                 for asset in manifest.assets:
-                    if asset.kind == "texture" and asset.path.lower().endswith(".png"):
+                    if asset.kind == "texture":
                         try:
-                            validate_png(
-                                reader.read(asset.path), self.packages.settings.texture_limits
-                            )
+                            payload = reader.read(asset.path)
+                            if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+                                validate_png(payload, self.packages.settings.texture_limits)
+                            elif payload.startswith(b"\xff\xd8\xff"):
+                                pass
+                            elif (
+                                len(payload) >= 12
+                                and payload[:4] == b"RIFF"
+                                and payload[8:12] == b"WEBP"
+                            ):
+                                pass
+                            else:
+                                raise ValueError("Texture has an unsupported image signature")
                         except (OSError, ValueError) as exc:
                             texture_diagnostics.append(
                                 Diagnostic("INVALID_TEXTURE", Severity.ERROR, str(exc), asset.path)

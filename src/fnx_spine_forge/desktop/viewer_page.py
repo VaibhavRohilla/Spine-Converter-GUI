@@ -7,12 +7,12 @@ import hashlib
 import json
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_urlsafe
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QResizeEvent
 from PySide6.QtWebEngineCore import (
     QWebEnginePage,
     QWebEngineProfile,
@@ -25,11 +25,11 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSlider,
     QSplitter,
     QTextEdit,
@@ -38,6 +38,8 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import delete as delete_qobject
 
+from ..bundle import BundleService
+from ..bundle_models import BundleInspection, DependencyMappings
 from ..json_types import (
     JSONDocument,
     JSONValue,
@@ -46,7 +48,9 @@ from ..json_types import (
     encode_json,
     require_json_object,
 )
-from ..source import SourceSelection
+from ..models import FileType
+from ..source import AssetSource, SourceSelection
+from ..viewer.binary_policy import approved_binary_identity
 from ..viewer.protocol import Command, ViewerRequest
 from ..viewer.server import ViewerServer
 from ..viewer.service import BinarySelection, ViewerAssetSet, ViewerService
@@ -58,6 +62,18 @@ class AssetSelection:
     source: SourceSelection
     bundle_id: str
     binary: BinarySelection | None = None
+    mappings: DependencyMappings = field(default_factory=DependencyMappings)
+
+
+def _string_candidates(value: JSONValue) -> tuple[str, ...]:
+    if isinstance(value, (list, tuple)):
+        candidates: list[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                return ()
+            candidates.append(item)
+        return tuple(candidates)
+    return ()
 
 
 class _WorkSignals(QObject):
@@ -84,6 +100,7 @@ class _PrepareWork(QRunnable):
             asset = ViewerService().prepare(
                 self.selection.source,
                 self.selection.bundle_id,
+                self.selection.mappings,
                 binary=self.selection.binary,
             )
             self.signals.completed.emit(_PreparedAssets(self.generation, (asset,), None))
@@ -108,7 +125,12 @@ class _PrepareComparisonWork(QRunnable):
         try:
             service = ViewerService()
             assets = tuple(
-                service.prepare(selection.source, selection.bundle_id, binary=selection.binary)
+                service.prepare(
+                    selection.source,
+                    selection.bundle_id,
+                    selection.mappings,
+                    binary=selection.binary,
+                )
                 for selection in self.selections
             )
             self.signals.completed.emit(_PreparedAssets(self.generation, assets, None))
@@ -160,6 +182,7 @@ class SpineViewerPage(QWidget):
     """Owns the WebEngine profile, viewer server and active B4 session."""
 
     shutdownFinished = Signal()
+    assetOpened = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -193,24 +216,27 @@ class SpineViewerPage(QWidget):
         self._shutdown_released = False
         self._shutdown_complete = False
         self._webengine_started = False
+        self.setAcceptDrops(True)
         self._profile = QWebEngineProfile(self)
         self._interceptor = _LocalOnly(self._profile)
         self._profile.setUrlRequestInterceptor(self._interceptor)
         self.view = QWebEngineView(self)
+        self.view.setAcceptDrops(True)
+        self.view.installEventFilter(self)
         self.page = _LockedPage(self._profile, self.view)
         self.page.setBackgroundColor(QColor("#171a1f"))
         self.view.setPage(self.page)
         self.page.loadFinished.connect(self._load_finished)
         self.page.renderProcessTerminated.connect(self._renderer_terminated)
 
-        self.open_button = QPushButton("Open skeleton…")
+        self.open_button = QPushButton("Open Asset…")
+        self.open_folder_button = QPushButton("Open folder…")
         self.compare_button = QPushButton("Compare two assets…")
         self.source = QLineEdit()
-        self.source.setPlaceholderText(
-            "Skeleton JSON or a folder containing the skeleton, atlas and PNG pages"
-        )
+        self.source.setReadOnly(True)
+        self.source.setPlaceholderText("Drop a Spine export here or choose Open Asset")
         self.skeleton_name = QLineEdit()
-        self.skeleton_name.setPlaceholderText("Inspected skeleton filename, e.g. hero.json")
+        self.skeleton_name.setPlaceholderText("Detected skeleton")
         self.load_button = QPushButton("Load")
         self.load_button.setObjectName("primary")
         self.runtime = QLabel("No active session")
@@ -257,6 +283,7 @@ class SpineViewerPage(QWidget):
         self.diagnostics.setReadOnly(True)
         self.diagnostics.setMaximumHeight(75)
         self.diagnostics.setPlaceholderText("Viewer diagnostics")
+        self.diagnostics.hide()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -266,6 +293,7 @@ class SpineViewerPage(QWidget):
         top.addWidget(title)
         top.addWidget(self.runtime, 1)
         top.addWidget(self.open_button)
+        top.addWidget(self.open_folder_button)
         top.addWidget(self.compare_button)
         root.addLayout(top)
         source_row = QHBoxLayout()
@@ -273,27 +301,40 @@ class SpineViewerPage(QWidget):
         source_row.addWidget(self.skeleton_name, 1)
         source_row.addWidget(self.load_button)
         root.addLayout(source_row)
-        split = QSplitter()
-        split.setChildrenCollapsible(False)
-        split.addWidget(self.view)
-        split.addWidget(self.inspector)
-        split.setStretchFactor(0, 5)
-        split.setStretchFactor(1, 1)
-        split.setSizes([900, 270])
-        root.addWidget(split, 1)
-        playback = QHBoxLayout()
-        for widget in (self.play, self.pause, self.resume, self.stop, self.step, self.loop):
-            playback.addWidget(widget)
-        playback.addWidget(self.animations, 2)
-        playback.addWidget(self.skins, 1)
-        playback.addWidget(QLabel("Speed"))
-        playback.addWidget(self.speed)
-        playback.addWidget(self.mix)
-        self.playback_controls = self._horizontal_controls(playback)
-        root.addWidget(self.playback_controls)
+        self.skeleton_name.setReadOnly(True)
+        self.skeleton_name.hide()
+        self.load_button.hide()
+        self._splitter = QSplitter()
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.addWidget(self.view)
+        self._splitter.addWidget(self.inspector)
+        self._splitter.setStretchFactor(0, 5)
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.setSizes([900, 270])
+        root.addWidget(self._splitter, 1)
+        transport = QWidget()
+        transport_layout = QVBoxLayout(transport)
+        transport_layout.setContentsMargins(0, 0, 0, 0)
+        transport_row = QHBoxLayout()
+        for control in (self.play, self.pause, self.resume, self.stop, self.step, self.loop):
+            transport_row.addWidget(control)
+        transport_row.addStretch(1)
+        transport_layout.addLayout(transport_row)
+        selection_row = QHBoxLayout()
+        selection_row.addWidget(QLabel("Animation"))
+        selection_row.addWidget(self.animations, 2)
+        selection_row.addWidget(QLabel("Skin"))
+        selection_row.addWidget(self.skins, 1)
+        selection_row.addWidget(QLabel("Speed"))
+        selection_row.addWidget(self.speed)
+        selection_row.addWidget(self.mix)
+        transport_layout.addLayout(selection_row)
+        self.playback_controls = transport
+        root.addWidget(transport)
         timeline = QHBoxLayout()
         timeline.addWidget(self.time_label)
         timeline.addWidget(self.timeline, 1)
+        camera_row = QHBoxLayout()
         for control in (
             self.pan_left,
             self.pan_right,
@@ -303,17 +344,29 @@ class SpineViewerPage(QWidget):
             self.zoom_in,
             self.fit,
         ):
-            timeline.addWidget(control)
-        timeline.addWidget(self.debug)
-        timeline.addWidget(self.background)
-        timeline.addWidget(self.capture)
-        timeline.addWidget(self.pose)
-        self.viewport_controls = self._horizontal_controls(timeline)
-        root.addWidget(self.viewport_controls)
+            camera_row.addWidget(control)
+        camera_row.addStretch(1)
+        display_row = QHBoxLayout()
+        display_row.addWidget(QLabel("Debug"))
+        display_row.addWidget(self.debug)
+        display_row.addWidget(QLabel("Background"))
+        display_row.addWidget(self.background)
+        display_row.addStretch(1)
+        display_row.addWidget(self.capture)
+        display_row.addWidget(self.pose)
+        viewport = QWidget()
+        viewport_layout = QVBoxLayout(viewport)
+        viewport_layout.setContentsMargins(0, 0, 0, 0)
+        viewport_layout.addLayout(timeline)
+        viewport_layout.addLayout(camera_row)
+        viewport_layout.addLayout(display_row)
+        self.viewport_controls = viewport
+        root.addWidget(viewport)
         root.addWidget(self.status)
         root.addWidget(self.diagnostics)
 
         self.open_button.clicked.connect(self._choose_source)
+        self.open_folder_button.clicked.connect(self.choose_folder)
         self.compare_button.clicked.connect(self._choose_comparison)
         self.load_button.clicked.connect(self._load_from_fields)
         self.play.clicked.connect(lambda: self._command(Command.PLAY, {}, self._command_done))
@@ -346,27 +399,244 @@ class SpineViewerPage(QWidget):
         self._timer.start(200)
         self._set_controls(False)
 
-    @staticmethod
-    def _horizontal_controls(layout: QHBoxLayout) -> QScrollArea:
-        layout.setContentsMargins(0, 0, 0, 0)
-        content = QWidget()
-        content.setLayout(layout)
-        content.setMinimumSize(layout.sizeHint())
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(False)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(content)
-        return scroll
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().urls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        urls = event.mimeData().urls()
+        if len(urls) == 1:
+            local_path = urls[0].toLocalFile()
+            if local_path:
+                self.open_asset(Path(local_path))
+                event.acceptProposedAction()
+        elif urls:
+            self._show_error(
+                "MULTIPLE_ASSETS_DROPPED", "Drop one export folder, file, or ZIP at a time."
+            )
+            event.acceptProposedAction()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.view and event.type() == QEvent.Type.DragEnter:
+            if isinstance(event, QDragEnterEvent) and event.mimeData().urls():
+                event.acceptProposedAction()
+                return True
+        if watched is self.view and event.type() == QEvent.Type.Drop:
+            if isinstance(event, QDropEvent):
+                self.dropEvent(event)
+                return True
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.inspector.setVisible(event.size().width() >= 980)
 
     def _choose_source(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Select Spine skeleton", "", "Spine assets (*.json *.skel)"
+            self,
+            "Open Spine asset",
+            "",
+            "Spine assets (*.json *.skel *.atlas *.zip);;All files (*)",
         )
         if path:
-            selected = Path(path)
-            self.source.setText(str(selected.parent))
-            self.skeleton_name.setText(selected.name)
+            self.open_asset(Path(path))
+
+    def choose_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Open Spine export folder")
+        if path:
+            self.open_asset(Path(path))
+
+    def open_asset(self, selected: Path) -> None:
+        """Discover the skeleton with B1 and require a choice when several are present."""
+        source: SourceSelection = (
+            selected
+            if selected.is_file() and selected.suffix.lower() == ".zip"
+            else selected.parent if selected.is_file() else selected
+        )
+        if selected.is_file() and selected.suffix.lower() == ".skel":
+            try:
+                approved_binary_identity(selected.read_bytes())
+            except ValueError as error:
+                self._show_error("UNTRUSTED_BINARY_DISABLED", str(error))
+                return
+        try:
+            inspection = BundleService().inspect_source(source)
+        except (OSError, ValueError) as error:
+            self._show_error("ASSET_DISCOVERY_FAILED", str(error))
+            return
+        candidates: list[AssetSelection] = [
+            AssetSelection(source, asset.path)
+            for asset in inspection.manifest.assets
+            if asset.kind is FileType.SKELETON_JSON
+        ]
+        if selected.is_file() and selected.suffix.lower() == ".json":
+            candidates = [item for item in candidates if item.bundle_id == selected.name]
+        if selected.is_file() and selected.suffix.lower() == ".skel":
+            candidates = []
+        bundle_by_id = {bundle.bundle_id: bundle for bundle in inspection.manifest.bundles}
+        include_binary = not selected.is_file() or selected.suffix.lower() in {
+            ".skel",
+            ".atlas",
+            ".zip",
+        }
+        with AssetSource(source) as reader:
+            binary_assets = tuple(
+                asset
+                for asset in inspection.manifest.assets
+                if asset.kind is FileType.SKELETON_BINARY
+                and include_binary
+                and (selected.suffix.lower() != ".skel" or asset.path == selected.name)
+            )
+            for asset in binary_assets:
+                try:
+                    identity = approved_binary_identity(reader.read(asset.path))
+                except ValueError:
+                    continue
+                bundle = bundle_by_id.get(asset.path)
+                atlas_candidates = list(bundle.atlases) if bundle is not None else []
+                if not atlas_candidates:
+                    associated = {
+                        atlas
+                        for related in inspection.manifest.bundles
+                        if identity.version in related.versions
+                        for atlas in related.atlases
+                    }
+                    atlas_candidates = sorted(associated) or [
+                        item.path
+                        for item in inspection.manifest.assets
+                        if item.kind is FileType.ATLAS
+                    ]
+                if not atlas_candidates:
+                    continue
+                if len(atlas_candidates) == 1:
+                    atlas = atlas_candidates[0]
+                else:
+                    atlas, accepted = QInputDialog.getItem(
+                        self,
+                        "Select atlas",
+                        "Choose an atlas associated with this approved binary:",
+                        atlas_candidates,
+                        0,
+                        False,
+                    )
+                    if not accepted:
+                        continue
+                candidates.append(
+                    AssetSelection(
+                        source,
+                        asset.path,
+                        BinarySelection(identity.version, atlas),
+                    )
+                )
+        if not candidates:
+            binary_found = any(
+                asset.kind is FileType.SKELETON_BINARY
+                for asset in inspection.manifest.assets
+            )
+            detail = (
+                "A binary skeleton was found, but no matching B4 approval and atlas were available."
+                if binary_found
+                else "No supported Spine skeleton was found in this export."
+            )
+            self._show_error(
+                "UNTRUSTED_BINARY_DISABLED" if binary_found else "UNSUPPORTED_SKELETON_FORMAT",
+                detail,
+            )
+            return
+        if len(candidates) == 1:
+            candidate = candidates[0]
+        else:
+            labels = [
+                f"{item.bundle_id} · Spine {item.binary.export_version} · approved binary"
+                if item.binary is not None
+                else f"{item.bundle_id} · JSON"
+                for item in candidates
+            ]
+            selected_label, accepted = QInputDialog.getItem(
+                self,
+                "Select skeleton",
+                "This export contains several skeletons:",
+                labels,
+                0,
+                False,
+            )
+            if not accepted:
+                return
+            candidate = candidates[labels.index(selected_label)]
+        bundle_id = candidate.bundle_id
+        mappings = self._choose_dependencies(
+            inspection, bundle_id, candidate.binary.atlas if candidate.binary is not None else None
+        )
+        if mappings is None:
+            return
+        if selected.is_file() and selected.suffix.lower() == ".zip":
+            source = selected
+        elif selected.is_file():
+            source = selected.parent
+        else:
+            source = selected
+        display_path = (
+            selected
+            if selected.is_file() and selected.suffix.lower() == ".zip"
+            else source / bundle_id
+        )
+        self.source.setText(str(display_path))
+        self.skeleton_name.setText(bundle_id)
+        self.assetOpened.emit(str(display_path))
+        self.load_selection(source, bundle_id, candidate.binary, mappings)
+
+    def _choose_dependencies(
+        self, inspection: BundleInspection, bundle_id: str, binary_atlas: str | None
+    ) -> DependencyMappings | None:
+        atlas_choices: dict[str, str] = {}
+        if binary_atlas is None:
+            for diagnostic in inspection.manifest.diagnostics:
+                if diagnostic.code != "AMBIGUOUS_ATLAS" or diagnostic.path != bundle_id:
+                    continue
+                candidates = _string_candidates(diagnostic.context.get("atlases"))
+                if not candidates:
+                    continue
+                selected, accepted = QInputDialog.getItem(
+                    self,
+                    "Select atlas",
+                    f"Choose an atlas for {bundle_id} from B1 inspection:",
+                    list(candidates),
+                    0,
+                    False,
+                )
+                if not accepted:
+                    return None
+                atlas_choices[bundle_id] = selected
+        selected_atlases = set(atlas_choices.values())
+        if binary_atlas is not None:
+            selected_atlases.add(binary_atlas)
+        else:
+            selected_atlases.update(
+                atlas
+                for bundle in inspection.manifest.bundles
+                if bundle.bundle_id == bundle_id
+                for atlas in bundle.atlases
+            )
+        texture_choices: dict[tuple[str, str], str] = {}
+        for diagnostic in inspection.manifest.diagnostics:
+            if diagnostic.code != "AMBIGUOUS_TEXTURE" or diagnostic.path not in selected_atlases:
+                continue
+            page = diagnostic.context.get("referenced_page")
+            candidates = _string_candidates(diagnostic.context.get("candidates"))
+            if not isinstance(page, str) or not candidates:
+                continue
+            selected, accepted = QInputDialog.getItem(
+                self,
+                "Select texture page",
+                f"Choose a texture for atlas page {page} from B1 inspection:",
+                list(candidates),
+                0,
+                False,
+            )
+            if not accepted:
+                return None
+            texture_choices[(diagnostic.path, page)] = selected
+        return DependencyMappings(atlases=atlas_choices, textures=texture_choices)
 
     def _choose_comparison(self) -> None:
         selected: list[AssetSelection] = []
@@ -398,7 +668,7 @@ class SpineViewerPage(QWidget):
         self._pending_assets = None
         self.load_button.setEnabled(False)
         self.status.setText("Preparing two independently admitted runtime sessions…")
-        self.diagnostics.clear()
+        self._clear_diagnostics()
         self._set_controls(False)
         self._dispose_host()
         self._pool.start(_PrepareComparisonWork(selections, generation, self._signals))
@@ -423,18 +693,27 @@ class SpineViewerPage(QWidget):
         # infer a binary version or trust a converted .skel based on its extension.
         self.load_selection(source_path, bundle_id)
 
-    def load_selection(self, source: SourceSelection, bundle_id: str) -> None:
+    def load_selection(
+        self,
+        source: SourceSelection,
+        bundle_id: str,
+        binary: BinarySelection | None = None,
+        mappings: DependencyMappings | None = None,
+    ) -> None:
         self._load_generation += 1
         generation = self._load_generation
-        selection = AssetSelection(source, bundle_id)
-        if isinstance(source, Path) and source.is_dir():
-            self.source.setText(str(source))
+        selection = AssetSelection(source, bundle_id, binary, mappings or DependencyMappings())
+        if isinstance(source, Path):
+            display_path = source / bundle_id if source.is_dir() else source
+            self.source.setText(str(display_path))
+        else:
+            self.source.setText(bundle_id)
         self.skeleton_name.setText(bundle_id)
         self._pending_asset = None
         self._pending_assets = None
         self.load_button.setEnabled(False)
         self.status.setText("Inspecting dependencies and preparing an immutable viewer snapshot…")
-        self.diagnostics.clear()
+        self._clear_diagnostics()
         self._set_controls(False)
         self._dispose_host()
         self._pool.start(_PrepareWork(selection, generation, self._signals))
@@ -1002,8 +1281,33 @@ class SpineViewerPage(QWidget):
             control.setEnabled(enabled)
 
     def _show_error(self, code: str, message: str) -> None:
-        self.status.setText(f"{code}: {message}")
-        self.diagnostics.append(f"{code}: {message}")
+        explanation = self._diagnostic_explanation(code, message)
+        self.status.setText(explanation)
+        entry = f"{code}: {message}"
+        if entry not in self.diagnostics.toPlainText().splitlines():
+            self.diagnostics.append(entry)
+        self.diagnostics.show()
+
+    @staticmethod
+    def _diagnostic_explanation(code: str, message: str) -> str:
+        if code == "VIEWER_ADMISSION_FAILED" and "TEXTURE_MISSING" in message:
+            page = message.split("TEXTURE_MISSING:", 1)[1].strip()
+            return (
+                f"Texture page “{page}” is missing. Add it beside the atlas and reopen the asset."
+            )
+        if code == "VIEWER_ADMISSION_FAILED" and "TEXTURE_AMBIGUOUS" in message:
+            return "More than one texture matches this atlas page. Choose a candidate to continue."
+        if code == "VIEWER_ADMISSION_FAILED" and "IMAGE_UNSUPPORTED" in message:
+            return "This texture format is unsupported by the viewer or the image data is invalid."
+        if code == "VIEWER_ADMISSION_FAILED" and "IMAGE_TOO_LARGE" in message:
+            return "This texture exceeds the viewer’s safe image size limits."
+        if code == "VIEWER_ADMISSION_FAILED":
+            return f"The asset could not be admitted: {message}"
+        return message
+
+    def _clear_diagnostics(self) -> None:
+        self.diagnostics.clear()
+        self.diagnostics.hide()
 
     def _renderer_terminated(self, status: object, code: object) -> None:
         self._ready = False

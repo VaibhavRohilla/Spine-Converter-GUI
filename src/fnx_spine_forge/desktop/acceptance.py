@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -17,8 +18,9 @@ from types import SimpleNamespace
 from typing import TypedDict
 from unittest.mock import patch
 
+from PIL import Image
 from PySide6.QtCore import QEventLoop, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog
 
 from ..binary import BinaryCodecRegistry
 from ..desktop.contracts import Tool
@@ -409,7 +411,10 @@ def _accept(args: Arguments, report_path: Path) -> AcceptanceReport:
     window.navigation.setCurrentRow(len(Tool))
     window.pages.setCurrentIndex(viewer_page)
     viewer_source = fixture_root / "viewer38"
-    viewer.load_selection(viewer_source, "spineboy-pro.json")
+    with patch.object(
+        QInputDialog, "getItem", return_value=("spineboy-pro.json · JSON", True)
+    ):
+        viewer.open_asset(viewer_source)
     _wait_until(
         lambda: viewer._ready or viewer.status.text().startswith("VIEWER_"),
         60_000,
@@ -420,6 +425,10 @@ def _accept(args: Arguments, report_path: Path) -> AcceptanceReport:
             "B4 viewer failed admission/runtime: "
             f"{viewer.status.text()} {viewer.diagnostics.toPlainText()}"
         )
+    record(
+        "viewer_folder_discovery_and_version_selection",
+        f"{viewer.source.text()} · {viewer.runtime.text()}",
+    )
     record("viewer_official_runtime_ready", viewer.runtime.text())
     if viewer.animations.count() == 0:
         raise RuntimeError("runtime READY reported no selectable animations")
@@ -503,6 +512,32 @@ def _accept(args: Arguments, report_path: Path) -> AcceptanceReport:
         f"{width}x{height}; bytes={len(png)}; metadata={len(capture_metadata)} fields; "
         f"sha256={hashlib.sha256(png).hexdigest()}; screenshot={screenshot_path}",
     )
+
+    viewer_hashes = {
+        path.name: _sha256(path) for path in viewer_source.iterdir() if path.is_file()
+    }
+    for image_format in ("JPEG", "WEBP"):
+        image_source = output / f"viewer-{image_format.lower()}"
+        shutil.copytree(viewer_source, image_source)
+        image_path = image_source / "spineboy.png"
+        with Image.open(image_path) as image:
+            image.convert("RGB").save(image_path, format=image_format)
+        viewer.load_selection(image_source, "spineboy-pro.json")
+        _wait_until(
+            lambda: viewer._ready or viewer.status.text().startswith("VIEWER_"),
+            60_000,
+            f"packaged {image_format} WebEngine render",
+        )
+        if not viewer._ready:
+            raise RuntimeError(
+                f"packaged {image_format} texture failed: "
+                f"{viewer.status.text()} {viewer.diagnostics.toPlainText()}"
+            )
+        record(f"packaged_{image_format.lower()}_webengine_render", viewer.runtime.text())
+        if {
+            path.name: _sha256(path) for path in viewer_source.iterdir() if path.is_file()
+        } != viewer_hashes:
+            raise RuntimeError("Packaged texture acceptance changed source fixture bytes")
 
     prior_session = viewer._session_id
     viewer.load_selection(fixture_root / "viewer42", "spineboy-pro.json")

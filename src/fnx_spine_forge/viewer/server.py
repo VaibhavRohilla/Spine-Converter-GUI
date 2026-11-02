@@ -119,8 +119,14 @@ class ViewerServer:
                     if len(parts) == 3 and parts[1].isdigit():
                         index = int(parts[1])
                         if index < len(owner.assets):
-                            data = owner.assets[index].files.get(parts[2])
-                            content_type = mimetypes.guess_type(parts[2])[0] or content_type
+                            asset = owner.assets[index]
+                            data = asset.files.get(parts[2])
+                            texture_types = {
+                                page.path: page.mime_type for page in asset.pages.values()
+                            }
+                            content_type = texture_types.get(
+                                parts[2], mimetypes.guess_type(parts[2])[0] or content_type
+                            )
                 else:
                     name = key or "index.html"
                     data = owner.web_files.get(name)

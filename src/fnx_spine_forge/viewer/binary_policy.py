@@ -50,7 +50,7 @@ def _parse_policy(payload: bytes) -> tuple[ApprovedBinary, ...]:
     return tuple(approvals)
 
 
-def admit_binary(payload: bytes, version: str | None = None) -> None:
+def approved_binary_identity(payload: bytes) -> ApprovedBinary:
     if len(payload) > MAX_BINARY_BYTES:
         raise ValueError("VIEWER_RESOURCE_LIMIT_EXCEEDED: binary exceeds 32 MiB")
     policy = _parse_policy(files(__package__).joinpath("trusted_binary.json").read_bytes())
@@ -61,5 +61,10 @@ def admit_binary(payload: bytes, version: str | None = None) -> None:
             "UNTRUSTED_BINARY_DISABLED: no qualified process resource isolation; "
             "only immutable approved fixture bytes are admitted"
         )
+    return record
+
+
+def admit_binary(payload: bytes, version: str | None = None) -> None:
+    record = approved_binary_identity(payload)
     if version is not None and version != record.version:
         raise ValueError("RUNTIME_VERSION_MISMATCH: binary approval version differs")

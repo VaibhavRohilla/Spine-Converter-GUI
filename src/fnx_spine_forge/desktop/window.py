@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QStackedWidget,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -73,17 +74,22 @@ from .settings import ApplicationSettings
 from .viewer_page import SpineViewerPage
 
 _STYLE = """
-QWidget { background:#171a1f; color:#e4e7eb; font-size:13px; }
+QWidget { background:#171a1f; color:#e4e7eb; font-size:14px; }
 QFrame#topbar, QFrame#sidebar, QFrame#inspector, QFrame#bottom { background:#20242a; }
-QLabel#brand {font-size:16px;font-weight:700;color:#f4f6f8} QLabel#muted {color:#a1a9b4}
-QLabel#title {font-size:20px;font-weight:650;color:#f3f5f7}
-QPushButton {background:#2b3139;border:1px solid #414954;border-radius:5px;
-              padding:7px 11px;min-height:18px}
+QLabel#brand {font-size:18px;font-weight:700;color:#f4f6f8} QLabel#muted {color:#a1a9b4}
+QLabel#title {font-size:22px;font-weight:650;color:#f3f5f7}
+QPushButton {background:#2b3139;border:1px solid #414954;border-radius:7px;
+              padding:9px 13px;min-height:22px}
 QPushButton:hover {background:#353d47} QPushButton:disabled {color:#737c88;background:#24282e}
+QPushButton:focus, QComboBox:focus, QLineEdit:focus, QTreeWidget:focus {
+    border:1px solid #8bc4ff; }
 QPushButton#primary {background:#2768a7;color:white;font-weight:600}
-QTreeWidget,QPlainTextEdit,QComboBox,QListWidget {background:#1c2026;
-    border:1px solid #343b44;border-radius:5px}
-QPlainTextEdit {padding:8px} QComboBox {padding:6px} QTreeWidget::item {padding:4px}
+QTreeWidget,QPlainTextEdit,QTextEdit,QComboBox,QListWidget,QLineEdit {
+    background:#1c2026;border:1px solid #343b44;border-radius:7px}
+QPlainTextEdit,QTextEdit {padding:9px} QComboBox,QLineEdit {padding:7px 9px}
+QTreeWidget::item {padding:5px} QListWidget::item {padding:10px 12px; margin:3px;}
+QListWidget::item:selected {background:#284b68;border-left:3px solid #72b7ef;}
+QSplitter::handle {background:#343b44; width:2px;}
 """
 
 
@@ -247,6 +253,7 @@ class MainWindow(QMainWindow):
         self.jobs.state_changed.connect(self._job_state)
         self.jobs.cleaned.connect(self._job_cleaned)
         self.viewer_page.shutdownFinished.connect(self._viewer_shutdown_finished)
+        self.problems_toggle.toggled.connect(self._toggle_problems)
 
     def _build(self) -> None:
         root = QWidget()
@@ -277,6 +284,10 @@ class MainWindow(QMainWindow):
         self.viewer_page = SpineViewerPage()
         self.pages.addWidget(self.viewer_page)
         self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.navigation.currentRowChanged.connect(self._navigation_changed)
+        self.viewer_page.assetOpened.connect(self._viewer_asset_opened)
+        self.navigation.currentRowChanged.connect(self._navigation_changed)
+        self.viewer_page.assetOpened.connect(self._viewer_asset_opened)
         self.navigation.setCurrentRow(0)
         body.addWidget(self.navigation)
         body.addWidget(self.pages, 1)
@@ -298,15 +309,22 @@ class MainWindow(QMainWindow):
         bottom = QFrame()
         bottom.setObjectName("bottom")
         bottom_layout = QVBoxLayout(bottom)
+        heading = QHBoxLayout()
         self.status = QLabel("Ready")
         self.status.setObjectName("muted")
+        self.problems_toggle = QToolButton()
+        self.problems_toggle.setText("Show problems")
+        self.problems_toggle.setCheckable(True)
+        heading.addWidget(self.status, 1)
+        heading.addWidget(self.problems_toggle)
+        bottom_layout.addLayout(heading)
         self.problems = QPlainTextEdit()
         self.problems.setReadOnly(True)
-        self.problems.setMaximumHeight(96)
+        self.problems.setMaximumHeight(120)
         self.problems.setMaximumBlockCount(500)
         self.problems.setPlaceholderText("Problems and qualification diagnostics appear here.")
-        bottom_layout.addWidget(self.status)
         bottom_layout.addWidget(self.problems)
+        self.problems.hide()
         layout.addWidget(bottom)
         self.setCentralWidget(root)
         for tool, page in self.tool_pages.items():
@@ -346,6 +364,21 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._app_inspector.setVisible(event.size().width() >= 1200)
+
+    def _navigation_changed(self, index: int) -> None:
+        if index == len(Tool):
+            self.source_label.setText(
+                self.viewer_page.source.text() or "Drop a Spine export or choose Open Asset"
+            )
+            return
+        tools = tuple(Tool)
+        if 0 <= index < len(tools):
+            source = self._source.get(tools[index])
+            self.source_label.setText(str(source) if source is not None else "No project selected")
+
+    def _viewer_asset_opened(self, path: str) -> None:
+        self.source_label.setText(path)
+        self.source_label.setToolTip(path)
 
     def _button_callback(
         self, callback: Callable[[Tool], None], tool: Tool
@@ -444,6 +477,7 @@ class MainWindow(QMainWindow):
         self.source_label.setToolTip(str(path))
         self.status.setText("Inspecting source in background…")
         self.problems.clear()
+        self.problems_toggle.setChecked(False)
         self.tool_pages[tool].tree.clear()
         self._submit_inspection(tool, path, self._bundle_mappings)
         self._refresh_controls(tool)
@@ -903,8 +937,8 @@ class MainWindow(QMainWindow):
         if self._active.get(tool) == failure.job_id:
             del self._active[tool]
         if generation_row is not None and generation_row[1] != self._generation[tool]:
-            self.problems.appendPlainText(
-                f"Earlier {tool.value} job {failure.job_id}: {failure.code}: {failure.message}"
+            self._show_problem(
+                failure.code, f"Earlier {tool.value} job {failure.job_id}: {failure.message}"
             )
             self._close_if_idle()
             return
@@ -934,6 +968,7 @@ class MainWindow(QMainWindow):
         page = self.tool_pages[Tool.BUNDLE]
         page.tree.clear()
         self.problems.clear()
+        self.problems_toggle.setChecked(False)
         for bundle in inspection.manifest.bundles:
             item = QTreeWidgetItem(
                 [
@@ -960,8 +995,8 @@ class MainWindow(QMainWindow):
                     child.setData(0, Qt.ItemDataRole.UserRole, "asset")
                     item.addChild(child)
         for diagnostic in inspection.manifest.diagnostics:
-            self.problems.appendPlainText(
-                f"{diagnostic.severity.value.upper()} {diagnostic.code}: {diagnostic.message}"
+            self._show_problem(
+                f"{diagnostic.severity.value.upper()} {diagnostic.code}", diagnostic.message
             )
         page.mapping_controls.setVisible(True)
         self._render_mapping_choices(inspection)
@@ -1033,10 +1068,41 @@ class MainWindow(QMainWindow):
                             ]
                         )
                     )
-        self.inspector_title.setText("Atlas · exact source patch is not encoded independently")
+        detected_versions: tuple[str, ...] = ()
+        try:
+            associated = self.services.inspect_bundle(source.parent)
+            detected_versions = tuple(
+                sorted(
+                    {
+                        version
+                        for bundle in associated.manifest.bundles
+                        if source.name in bundle.atlases
+                        for version in bundle.versions
+                    }
+                )
+            )
+        except (OSError, ValueError):
+            detected_versions = ()
+        detected = detected_versions[0] if len(detected_versions) == 1 else None
+        if detected in self.services.atlas_source_versions():
+            page.version_policy.setCurrentText(detected)
+        self.inspector_title.setText(
+            f"Atlas · source patch detected from associated skeleton: {detected}"
+            if detected is not None
+            else "Atlas · exact source patch is not encoded independently"
+        )
         self.inspector_details.setText(
             f"Pages: {len(atlas.pages)}\nRegions: {len(atlas.regions)}\n"
-            "Choose the source patch exported by Spine. Texture images remain unchanged."
+            +
+            (
+                f"Associated skeleton evidence: Spine {detected}."
+                if detected is not None
+                else (
+                    "Source patch evidence is unavailable. Choose it when the conversion route "
+                    "requires it."
+                )
+            )
+            + " Texture images remain unchanged."
         )
         page.target.blockSignals(True)
         page.target.clear()
@@ -1049,7 +1115,11 @@ class MainWindow(QMainWindow):
         if self._atlas_version is None:
             page.target.clear()
         page.target.blockSignals(False)
-        self.status.setText("Atlas parsed; source patch selection is required")
+        self.status.setText(
+            "Atlas parsed; source patch detected from associated skeleton"
+            if detected is not None
+            else "Atlas parsed; source patch evidence is unavailable"
+        )
         self._refresh_controls(Tool.ATLAS)
 
     def _render_mapping_choices(self, inspection: BundleInspection) -> None:
@@ -1194,7 +1264,15 @@ class MainWindow(QMainWindow):
         self._refresh_controls(tool)
 
     def _show_problem(self, code: str, message: str) -> None:
-        self.problems.setPlainText(f"{code}: {message}")
+        entry = f"{code}: {message}"
+        self.status.setText(entry)
+        if entry not in self.problems.toPlainText().splitlines():
+            self.problems.appendPlainText(entry)
+        self.problems_toggle.setChecked(True)
+
+    def _toggle_problems(self, expanded: bool) -> None:
+        self.problems.setVisible(expanded)
+        self.problems_toggle.setText("Hide problems" if expanded else "Show problems")
 
     def _close_if_idle(self) -> None:
         if self._closing and self.jobs.active_count == 0:
