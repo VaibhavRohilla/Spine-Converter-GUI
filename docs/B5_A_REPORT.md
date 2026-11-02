@@ -4,6 +4,8 @@
 
 **B5-A PARTIAL — three converter workflows, dependency ambiguity resolution, deterministic cancellation/publication checks, installed-wheel GUI workflows, and native visual review pass. A complete source/destination fault matrix across every request variant remains incomplete.**
 
+B5-C packaging work does not change this qualification. The all-variant source immutability and publication-race matrix remains a release blocker; see `B5_C_REPORT.md`.
+
 ## Implemented behavior
 
 - Bundle, Skeleton and Atlas pages compose the existing B1/B2/B3 conversion services through `DesktopServices`. Bundle inputs accept folders and ZIPs. Skeleton output format and extension are coupled, including qualified 4.2.22 JSON/binary conversion. Atlas source patch selection is explicit because the atlas does not encode it reliably.

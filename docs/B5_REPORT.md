@@ -2,7 +2,7 @@
 
 ## Status
 
-**B5 PARTIAL — the three converter workflows and the fourth-tool Spine Viewer are implemented. Native Qt playback, capture, comparison, converter handoffs, rapid reload during queued capture and native capture-collision handling are verified. B5-B's exhaustive viewer lifecycle/failure matrix remains open; B5-A's exhaustive fault and publication-race matrix remains deferred to B5-C.**
+**B5 PARTIAL — DESKTOP FUNCTIONAL, RELEASE UNQUALIFIED.** A standalone macOS arm64 app now builds and launches, and existing Python/browser/native viewer verification passes. Full packaged-app acceptance, converter reliability closure, renderer failure recovery and resource stability qualification remain incomplete. See [`B5_C_REPORT.md`](B5_C_REPORT.md).
 
 The converter pages use the existing B1/B2/B3 services through `DesktopServices`. The Spine Viewer embeds the existing B4 official WebGL frontend through a local capability-protected server and an isolated Qt WebEngine profile. See `docs/B5_B_REPORT.md` for the exact partial decision and remaining gates. This report makes no B5-B completion or production-release claim.
 

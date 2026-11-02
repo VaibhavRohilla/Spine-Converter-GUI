@@ -7,6 +7,8 @@ python -m pip install -e '.[desktop]'
 fnx-spine-forge-desktop
 ```
 
+On macOS arm64, install `.[macos-release]` and run `scripts/build_macos_app.sh` to build `dist/FNX Spine Forge.app`. The current app has launch-only acceptance and an ad hoc signature for local testing. Public distribution requires applicable runtime redistribution permission and Developer ID signing/notarization. See `docs/B5_C_REPORT.md` before relying on it as a release build.
+
 Choose a converter from the left navigation. Use **Open file…**, **Open folder…**, or drop a supported source onto the intake panel. Inspection and qualification run in background workers.
 
 ## Bundle converter

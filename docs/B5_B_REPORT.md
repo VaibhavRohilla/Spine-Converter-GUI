@@ -4,6 +4,8 @@
 
 **B5-B PARTIAL — the fourth desktop tool hosts the existing B4 official Spine viewer, and native Qt playback, capture, mixed-runtime comparison and all three converter handoff paths have been exercised. The full lifecycle and capture-publication acceptance matrix remains open.**
 
+B5-C produced a launchable macOS app bundle, but did not complete packaged viewer acceptance or renderer-loss recovery. See `B5_C_REPORT.md`.
+
 The viewer renders actual Spine skeletons through the official runtime adapters. This report does not claim B5-B closure, conversion visual certification or production release.
 
 ## Viewer architecture and ownership

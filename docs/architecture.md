@@ -146,3 +146,8 @@ admission and B3 conversion qualification remain separate. The built B4 frontend
 including the five official runtime adapters, is packaged with the Python wheel
 under `viewer/web`. Current implementation and acceptance gaps are in
 [`B5_B_REPORT.md`](B5_B_REPORT.md).
+
+Desktop resources are resolved by the typed
+`desktop.resources.ApplicationResources` locator. The macOS arm64 PyInstaller
+configuration is `fnx_spine_forge.spec`; its acceptance gaps are tracked in
+[`B5_C_REPORT.md`](B5_C_REPORT.md).
