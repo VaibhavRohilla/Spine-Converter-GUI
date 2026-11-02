@@ -50,6 +50,7 @@ from ..source import SourceSelection
 from ..viewer.protocol import Command, ViewerRequest
 from ..viewer.server import ViewerServer
 from ..viewer.service import BinarySelection, ViewerAssetSet, ViewerService
+from .resources import ApplicationResources
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,7 +472,7 @@ class SpineViewerPage(QWidget):
         self._native_styles_applied = False
         self._set_comparison_layout(False)
         self._webengine_started = True
-        web_root = Path(__file__).parents[1] / "viewer" / "web"
+        web_root = ApplicationResources.viewer_web()
         server = ViewerServer((asset_value,), web_root)
         url = server.start()
         self._server = server
@@ -491,7 +492,7 @@ class SpineViewerPage(QWidget):
         self._set_comparison_layout(True)
         self._webengine_started = True
         self._set_controls(False)
-        web_root = Path(__file__).parents[1] / "viewer" / "web"
+        web_root = ApplicationResources.viewer_web()
         server = ViewerServer(assets, web_root)
         url = server.start()
         self._server = server
