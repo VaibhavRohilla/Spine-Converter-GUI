@@ -7,8 +7,10 @@ semantic qualification and runtime/visual evidence are separate contracts.
 
 Version 0.2 is the B3 contract cutover. Binary support remains restricted to an
 experimental, unqualified 4.2.43 hierarchy codec; full B3 binary acceptance is
-still open. Current evidence and limitations are in
-[the hardening report](docs/B3_HARDENING_REPORT.md).
+still open.
+
+New to the tool? Start with the [quick-start usage guide](docs/USAGE.md);
+desktop GUI usage is covered in [docs/B5_USAGE.md](docs/B5_USAGE.md).
 
 ## Development
 
@@ -75,7 +77,7 @@ publishers are removed. There are no compatibility modules for removed symbols.
 
 Strict mypy rejects explicit/implicit `Any` and missing imports. The distribution
 ships `py.typed`, and an independent typed client checks its public contracts.
-Existing B2 qualifications remain unchanged; see [B2_REPORT.md](docs/B2_REPORT.md).
+Existing B2 qualifications remain unchanged.
 
 ## Spine licensing
 
@@ -89,9 +91,7 @@ future viewer/UI integrations. It accepts folders, bounded ZIPs and explicit
 bundle states, mapping decisions, source risks and per-target B2 qualification.
 `plan_conversion` performs an isolated conversion rehearsal without publishing.
 `convert_bundle` publishes a validated ZIP or folder, and `convert_batch`
-returns an independent result for every request. See [B3_REPORT.md](docs/B3_REPORT.md)
-for the original checkpoint; [B3_HARDENING_REPORT.md](docs/B3_HARDENING_REPORT.md)
-documents the current schema-2 API.
+returns an independent result for every request.
 
 ```python
 from pathlib import Path

@@ -42,7 +42,5 @@ styles preserve platform keyboard behavior.
 
 ## Verification
 
-Native Cocoa captures live under `docs/evidence/B6_A/native/`. They are captured from
-the running Qt widget tree at 2× device scale; WebEngine rendering tests separately
-exercise real WebGL and image decoding. Product status and known acceptance gaps are in
-`docs/B6_A_REPORT.md`.
+Native Cocoa captures are taken from the running Qt widget tree at 2× device
+scale; WebEngine rendering tests separately exercise real WebGL and image decoding.

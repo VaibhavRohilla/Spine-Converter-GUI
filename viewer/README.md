@@ -38,7 +38,7 @@ Events include LOAD_STARTED, RUNTIME_READY, ASSETS_LOADED, VIEWER_READY, PLAYBAC
 
 Qt output must be a fresh path. The Python wheel contains orchestration and the runtime registry; distribute the separately built `viewer/dist` with matching manifest and license notices. The source archive includes frontend source/fixtures, not installed npm dependencies. Restore authentic official fixtures using `node viewer/scripts/fixtures.mjs` (pinned hashes); private production fixtures are never downloaded by that script.
 
-See [B4 qualification](../docs/B4_REPORT.md) for tested coverage and remaining restrictions. This developer viewer is not the B5 desktop UI.
+This developer viewer is not the B5 desktop UI.
 
 ## Typed host subscriptions
 
@@ -115,7 +115,3 @@ when their filename extension is changed; ordinary renamed JSON input cannot sel
 the binary reader. The viewer CLI routes through `ViewerService` and does not expose
 an explicit binary-selection switch. Standalone B3 codec tooling is separately
 experimental and is not an approved viewer admission path.
-
-See [the pending visual review queue](../docs/B4_VISUAL_REVIEW.md). Run
-`.venv/bin/python viewer/scripts/visual_review.py` after regression checks to verify
-retained frame/source identities and refresh the unapproved review manifest.

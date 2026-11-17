@@ -43,8 +43,7 @@ are published atomically. The known 3.8.75 export-risk policy remains independen
 
 Runtime and visual verification are separate evidence categories. Structural
 inspection, schema conversion, numerical samples and engineering qualification
-do not establish runtime or visual certification. The restricted support matrix
-and current release evidence are in [B2_REPORT.md](B2_REPORT.md).
+do not establish runtime or visual certification.
 
 All production modules and the independent numerical test reader are checked
 with strict mypy plus explicit/implicit `Any` rejection. No type suppressions or
@@ -119,12 +118,9 @@ operations. Window close rejects new submissions, requests cancellation and is
 deferred through Qt signals rather than synchronously waiting in `closeEvent`.
 
 B5-A acceptance has 28 Qt integration tests, 553 total Python tests, and a fresh
-installed-wheel GUI workflow smoke for all three converters. Native Cocoa
-screenshots and the retained offscreen renders are stored under
-`docs/evidence/B5_A/` with their provenance distinguished. Cancellation is
+installed-wheel GUI workflow smoke for all three converters. Cancellation is
 observed after inspection and qualification; stale completions do not replace a
-new source selection. See `B5_A_REPORT.md` for the remaining exhaustive
-cross-variant source/fault and publication-race cases and the release decision.
+new source selection.
 
 ## Desktop Spine Viewer (B5-B partial)
 
@@ -144,13 +140,11 @@ DISPOSE and waits for its reply before serving the next snapshot. The existing
 B4 comparison host owns two-runtime capture and image/pose comparison. Runtime
 admission and B3 conversion qualification remain separate. The built B4 frontend,
 including the five official runtime adapters, is packaged with the Python wheel
-under `viewer/web`. Current implementation and acceptance gaps are in
-[`B5_B_REPORT.md`](B5_B_REPORT.md).
+under `viewer/web`.
 
 Desktop resources are resolved by the typed
 `desktop.resources.ApplicationResources` locator. The macOS arm64 PyInstaller
-configuration is `fnx_spine_forge.spec`; its acceptance gaps are tracked in
-[`B5_C_REPORT.md`](B5_C_REPORT.md).
+configuration is `fnx_spine_forge.spec`.
 
 ## Desktop converter version state (B6-A)
 

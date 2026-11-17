@@ -25,5 +25,4 @@ counts in application code. Only the seven documented direct 3.8.99
 hierarchy/setup-only records qualify semantically. Route inventory is not a
 production compatibility matrix. Authored bone
 inheritance, bone extensions, attachments, animation and full asset sets remain
-outside qualified execution. See [B2_REPORT.md](B2_REPORT.md) for exact paths,
-restrictions and executed checks. Runtime and visual certification are absent.
+outside qualified execution. Runtime and visual certification are absent.
