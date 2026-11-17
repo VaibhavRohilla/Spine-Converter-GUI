@@ -69,13 +69,13 @@
       "zoom": 1
     },
     "statistics": {
-      "loadMs": 14.700000047683716,
-      "textureUploadMs": 0.2999999523162842,
+      "loadMs": 19.59999990463257,
+      "textureUploadMs": 0.2999997138977051,
       "textureCount": 1,
       "texturePixels": 262144,
       "frames": 5,
       "updateMs": 0.5,
-      "renderMs": 0.19999980926513672
+      "renderMs": 0.2999997138977051
     },
     "limitations": [
       "single animation track control",

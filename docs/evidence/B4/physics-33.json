@@ -36,12 +36,12 @@
       "zoom": 1
     },
     "statistics": {
-      "loadMs": 15,
+      "loadMs": 15.5,
       "textureUploadMs": 0.40000009536743164,
       "textureCount": 1,
       "texturePixels": 524288,
       "frames": 3,
-      "updateMs": 0.39999985694885254,
+      "updateMs": 0.5,
       "renderMs": 0.09999990463256836
     },
     "limitations": [

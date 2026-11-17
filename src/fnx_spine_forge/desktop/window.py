@@ -7,15 +7,16 @@ from pathlib import Path
 from typing import assert_never
 from uuid import UUID, uuid4
 
-from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QDragEnterEvent,
     QDropEvent,
+    QImageReader,
     QKeySequence,
+    QPixmap,
     QResizeEvent,
-    QStandardItemModel,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -28,9 +29,12 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QToolButton,
     QTreeWidget,
@@ -50,6 +54,7 @@ from ..bundle_models import (
 from ..conversion.atlas import CanonicalAtlas
 from ..conversion.models import CanonicalSkeleton
 from ..conversion.qualification import inspect_features
+from ..models import Asset, FileType
 from .contracts import (
     AtlasConversionJob,
     AtlasConversionResult,
@@ -75,24 +80,50 @@ from .services import ConversionCapability, DesktopServices
 from .settings import ApplicationSettings
 from .viewer_page import SpineViewerPage
 
-_STYLE = """
-QWidget { background:#171a1f; color:#e4e7eb; font-size:14px; }
-QFrame#topbar, QFrame#sidebar, QFrame#inspector, QFrame#bottom { background:#20242a; }
-QLabel#brand {font-size:18px;font-weight:700;color:#f4f6f8} QLabel#muted {color:#a1a9b4}
-QLabel#title {font-size:22px;font-weight:650;color:#f3f5f7}
-QPushButton {background:#2b3139;border:1px solid #414954;border-radius:7px;
-              padding:9px 13px;min-height:22px}
-QPushButton:hover {background:#353d47} QPushButton:disabled {color:#737c88;background:#24282e}
-QPushButton:focus, QComboBox:focus, QLineEdit:focus, QTreeWidget:focus {
-    border:1px solid #8bc4ff; }
-QPushButton#primary {background:#2768a7;color:white;font-weight:600}
-QTreeWidget,QPlainTextEdit,QTextEdit,QComboBox,QListWidget,QLineEdit {
-    background:#1c2026;border:1px solid #343b44;border-radius:7px}
-QPlainTextEdit,QTextEdit {padding:9px} QComboBox,QLineEdit {padding:7px 9px}
-QTreeWidget::item {padding:5px} QListWidget::item {padding:10px 12px; margin:3px;}
-QListWidget::item:selected {background:#284b68;border-left:3px solid #72b7ef;}
-QSplitter::handle {background:#343b44; width:2px;}
+_THEME = {
+    "app": "#0B0E13",
+    "workspace": "#10151D",
+    "panel": "#151B25",
+    "border": "#293241",
+    "text": "#F1F5F9",
+    "muted": "#94A3B8",
+    "accent": "#3B82F6",
+    "success": "#22C55E",
+    "warning": "#F59E0B",
+    "error": "#EF4444",
+}
+
+
+def _build_stylesheet() -> str:
+    app = _THEME["app"]
+    panel = _THEME["panel"]
+    field = _THEME["workspace"]
+    border = _THEME["border"]
+    text = _THEME["text"]
+    muted = _THEME["muted"]
+    accent = _THEME["accent"]
+    return f"""
+QWidget {{ background:{app}; color:{text}; font-size:13px; }}
+QFrame#topbar, QFrame#sidebar, QFrame#inspector, QFrame#bottom {{ background:{panel}; }}
+QLabel#brand {{font-size:18px;font-weight:700;color:{text}}} QLabel#muted {{color:{muted}}}
+QLabel#title {{font-size:21px;font-weight:650;color:{text}}}
+QPushButton {{background:{panel};border:1px solid {border};border-radius:7px;
+              padding:9px 13px;min-height:22px}}
+QPushButton:hover {{background:#202B3A}} QPushButton:disabled {{color:#64748B;background:{field}}}
+QPushButton:focus, QComboBox:focus, QLineEdit:focus, QTreeWidget:focus {{
+    border:1px solid {accent};
+}}
+QPushButton#primary {{background:#2563EB;color:white;font-weight:600}}
+QTreeWidget,QPlainTextEdit,QTextEdit,QComboBox,QListWidget,QLineEdit {{
+    background:{field};border:1px solid {border};border-radius:7px}}
+QPlainTextEdit,QTextEdit {{padding:9px}} QComboBox,QLineEdit {{padding:7px 9px}}
+QTreeWidget::item {{padding:5px}} QListWidget::item {{padding:10px 12px; margin:3px;}}
+QListWidget::item:selected {{background:#1D3556;border-left:3px solid {accent};}}
+QSplitter::handle {{background:{border}; width:3px;}}
 """
+
+
+_STYLE = _build_stylesheet()
 
 
 class IntakePanel(QFrame):
@@ -146,7 +177,7 @@ class ToolPage(QWidget):
         self.tree.setColumnWidth(1, 150)
         self.tree.setColumnWidth(2, 170)
         self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        layout.addWidget(self.tree, 1)
+        self.tree.setMaximumHeight(160)
         self.controls = QFrame()
         controls = QVBoxLayout(self.controls)
         row = QHBoxLayout()
@@ -213,7 +244,7 @@ class ToolPage(QWidget):
             buttons.addWidget(button)
         buttons.addStretch(1)
         controls.addLayout(buttons)
-        layout.addWidget(self.controls)
+        self.controls.setMaximumHeight(170)
         self.experimental.setVisible(tool is not Tool.ATLAS)
         self.source_risk.setVisible(tool is not Tool.ATLAS)
         self.format.setVisible(tool is not Tool.ATLAS)
@@ -234,7 +265,54 @@ class ToolPage(QWidget):
         self.mapping_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.mapping_scroll.setMaximumHeight(120)
         self.mapping_scroll.setWidget(self.mapping_controls)
-        layout.addWidget(self.mapping_scroll)
+        self.mapping_scroll.setMaximumHeight(90)
+        self.mapping_scroll.setVisible(False)
+        self.asset_list = QListWidget()
+        self.asset_list.setMinimumWidth(180)
+        self.asset_list.setAccessibleName("Discovered assets")
+        self.asset_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.preview_label = QLabel("Select an asset to preview")
+        self.preview_label.setObjectName("muted")
+        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_label.setMinimumHeight(200)
+        self.preview_label.setScaledContents(False)
+        self.preview_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        preview_panel = QWidget()
+        preview_layout = QVBoxLayout(preview_panel)
+        preview_layout.addWidget(self.preview_label, 1)
+        self.preview_path: Path | None = None
+        self.preview_pixmap: QPixmap | None = None
+        self.fit_button = QPushButton("Fit preview")
+        self.fit_button.setMaximumWidth(120)
+        preview_layout.addWidget(self.fit_button, 0, Qt.AlignmentFlag.AlignRight)
+        self.asset_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.asset_splitter.addWidget(self.asset_list)
+        self.asset_splitter.addWidget(preview_panel)
+        self.asset_splitter.setStretchFactor(0, 1)
+        self.asset_splitter.setStretchFactor(1, 3)
+        layout.addWidget(self.asset_splitter, 1)
+        self.details_toggle = QToolButton()
+        self.details_toggle.setText("Show metadata and conversion options")
+        self.details_toggle.setCheckable(True)
+        details = QWidget()
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.addWidget(self.tree)
+        details_layout.addWidget(self.mapping_scroll)
+        details_layout.addWidget(self.controls)
+        details.setVisible(False)
+        self.details_toggle.toggled.connect(details.setVisible)
+        self.details_toggle.toggled.connect(self._details_toggled)
+        layout.addWidget(self.details_toggle)
+        layout.addWidget(details)
+
+    @Slot(bool)
+    def _details_toggled(self, visible: bool) -> None:
+        self.details_toggle.setText(
+            "Hide metadata and conversion options"
+            if visible
+            else "Show metadata and conversion options"
+        )
 
 
 class MainWindow(QMainWindow):
@@ -246,8 +324,16 @@ class MainWindow(QMainWindow):
         self._active: dict[Tool, UUID] = {}
         self._job_tools: dict[UUID, Tool] = {}
         self._source: dict[Tool, Path] = {}
+        self._asset_paths: dict[int, Path] = {}
+        self._asset_kinds: dict[int, FileType] = {}
+        self._tree_item_kinds: dict[int, str] = {}
+        self._tree_bundle_ids: dict[int, str] = {}
+        self._viewer_source: Path | None = None
+        self._viewer_generation = 0
+        self._atlas_page_index = 0
         self._selected_targets: dict[Tool, str] = {}
         self._outputs: dict[Tool, Path] = {}
+        self._success_output: Path | None = None
         self._inspection: BundleInspection | None = None
         self._skeleton: CanonicalSkeleton | None = None
         self._skeleton_capabilities: tuple[ConversionCapability, ...] = ()
@@ -303,15 +389,12 @@ class MainWindow(QMainWindow):
             self.pages.addWidget(page)
         self.viewer_page = SpineViewerPage()
         self.pages.addWidget(self.viewer_page)
+        self.viewer_page.assetOpened.connect(self._viewer_asset_opened)
         self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.navigation.currentRowChanged.connect(self._navigation_changed)
-        self.viewer_page.assetOpened.connect(self._viewer_asset_opened)
-        self.navigation.currentRowChanged.connect(self._navigation_changed)
-        self.viewer_page.assetOpened.connect(self._viewer_asset_opened)
         self.navigation.setCurrentRow(0)
         body.addWidget(self.navigation)
         body.addWidget(self.pages, 1)
-        layout.addLayout(body, 1)
         inspector = QFrame()
         inspector.setObjectName("inspector")
         self._app_inspector = inspector
@@ -326,6 +409,7 @@ class MainWindow(QMainWindow):
         inspector_layout.addWidget(self.inspector_title)
         inspector_layout.addWidget(self.inspector_details, 1)
         body.addWidget(inspector)
+        layout.addLayout(body, 1)
         bottom = QFrame()
         bottom.setObjectName("bottom")
         bottom_layout = QVBoxLayout(bottom)
@@ -346,14 +430,43 @@ class MainWindow(QMainWindow):
         bottom_layout.addWidget(self.problems)
         self.problems.hide()
         layout.addWidget(bottom)
+        self.success_banner = QFrame()
+        self.success_banner.setObjectName("successBanner")
+        success_layout = QHBoxLayout(self.success_banner)
+        self.success_message = QLabel("Conversion completed")
+        self.success_message.setStyleSheet(f"color:{_THEME['success']}; font-weight:600")
+        self.success_destination = QLabel("")
+        self.success_destination.setObjectName("muted")
+        self.open_success = QPushButton("Open Output")
+        self.reveal_success = QPushButton("Reveal in Finder")
+        self.close_success = QToolButton()
+        self.close_success.setText("×")
+        for widget in (
+            self.success_message,
+            self.success_destination,
+            self.open_success,
+            self.reveal_success,
+            self.close_success,
+        ):
+            success_layout.addWidget(widget)
+        self.open_success.clicked.connect(self._open_success_output)
+        self.reveal_success.clicked.connect(self._reveal_success_output)
+        self.close_success.clicked.connect(self.success_banner.hide)
+        self.success_banner.hide()
+        layout.addWidget(self.success_banner)
         self.setCentralWidget(root)
         for tool, page in self.tool_pages.items():
+            page.asset_list.itemDoubleClicked.connect(self._item_callback(tool))
+            page.asset_list.currentItemChanged.connect(self._asset_selection_callback(tool))
+            page.asset_list.customContextMenuRequested.connect(self._asset_context_callback(tool))
+            page.fit_button.clicked.connect(self._fit_callback(tool))
             page.intake.open_button.clicked.connect(self._button_callback(self._open, tool))
             page.intake.folder_button.clicked.connect(
                 self._button_callback(self._open_folder, tool)
             )
             page.intake.dropped.connect(self._path_callback(tool))
             page.target.currentTextChanged.connect(self._text_callback(tool))
+            page.target.currentIndexChanged.connect(self._target_changed_callback(tool))
             page.format.currentTextChanged.connect(self._format_changed_callback(tool))
             page.experimental.toggled.connect(self._authorization_callback(tool))
             page.output_button.clicked.connect(self._button_callback(self._choose_output, tool))
@@ -384,6 +497,9 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._app_inspector.setVisible(event.size().width() >= 1200)
+        index = self.navigation.currentRow()
+        if 0 <= index < len(Tool):
+            self._fit_preview(tuple(Tool)[index])
 
     def _navigation_changed(self, index: int) -> None:
         if index == len(Tool):
@@ -397,8 +513,15 @@ class MainWindow(QMainWindow):
             self.source_label.setText(str(source) if source is not None else "No project selected")
 
     def _viewer_asset_opened(self, path: str) -> None:
+        self._viewer_generation += 1
+        self._viewer_source = Path(path)
         self.source_label.setText(path)
         self.source_label.setToolTip(path)
+        self.inspector_title.setText(f"Viewer asset · {Path(path).name}")
+        self.inspector_details.setText(
+            f"Active Viewer session asset:\n{path}\n\n"
+            "Converter inspection remains scoped to its selected source."
+        )
 
     def _button_callback(
         self, callback: Callable[[Tool], None], tool: Tool
@@ -466,7 +589,7 @@ class MainWindow(QMainWindow):
     def _target_changed_callback(self, tool: Tool) -> Callable[[int], None]:
         def invoke(index: int) -> None:
             page = self.tool_pages[tool]
-            value = page.target.currentText() if index >= 0 else ""
+            value = page.target.itemText(index) if index >= 0 else ""
             if value:
                 self._selected_targets[tool] = value
             self._refresh_controls(tool)
@@ -502,6 +625,29 @@ class MainWindow(QMainWindow):
 
         return invoke
 
+    def _fit_callback(self, tool: Tool) -> Callable[[bool], None]:
+        def fit(_checked: bool = False) -> None:
+            self._fit_preview(tool)
+
+        return fit
+
+    def _item_callback(self, tool: Tool) -> Callable[[QListWidgetItem], None]:
+        def invoke(item: QListWidgetItem) -> None:
+            path = self._asset_paths.get(id(item))
+            if path is None:
+                return
+            suffix = path.suffix.lower()
+            if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+                self._preview_image(path, tool)
+            elif suffix == ".atlas":
+                self._load_source(Tool.ATLAS, str(path))
+                self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+            elif suffix in {".json", ".skel"}:
+                self._load_source(Tool.SKELETON, str(path))
+                self.navigation.setCurrentRow(list(Tool).index(Tool.SKELETON))
+
+        return invoke
+
     def _navigate_callback(self, index: int) -> Callable[[bool], None]:
         def invoke(_checked: bool = False) -> None:
             self.navigation.setCurrentRow(index)
@@ -510,13 +656,40 @@ class MainWindow(QMainWindow):
 
     def _open(self, tool: Tool) -> None:
         if tool is Tool.BUNDLE:
-            path, _ = QFileDialog.getOpenFileName(self, "Open bundle", "", "ZIP archives (*.zip)")
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Open asset",
+                "",
+                "Supported assets (*.zip *.json *.skel *.atlas *.png *.jpg *.jpeg *.webp);;"
+                "Spine skeletons (*.json *.skel);;Atlas files (*.atlas);;"
+                "Images (*.png *.jpg *.jpeg *.webp);;ZIP archives (*.zip)",
+            )
+            if path:
+                suffix = Path(path).suffix.lower()
+                if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+                    self._preview_image(Path(path), Tool.BUNDLE)
+                    return
+                if suffix in {".atlas", ".txt"}:
+                    self._load_source(Tool.ATLAS, path)
+                    self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+                    return
+                if suffix in {".json", ".skel"}:
+                    self._load_source(Tool.SKELETON, path)
+                    self.navigation.setCurrentRow(list(Tool).index(Tool.SKELETON))
+                    return
+                self._load_source(tool, path)
+            return
         elif tool is Tool.SKELETON:
             path, _ = QFileDialog.getOpenFileName(
-                self, "Open skeleton", "", "Skeletons (*.json *.skel)"
+                self,
+                "Open skeleton",
+                "",
+                "Spine skeletons (*.json *.skel);;JSON skeleton (*.json);;Binary skeleton (*.skel)",
             )
         elif tool is Tool.ATLAS:
-            path, _ = QFileDialog.getOpenFileName(self, "Open atlas", "", "Atlas files (*.atlas)")
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Open atlas", "", "Atlas files (*.atlas *.atlas.txt)"
+            )
         else:
             assert_never(tool)
         if path:
@@ -529,6 +702,9 @@ class MainWindow(QMainWindow):
 
     def _load_source(self, tool: Tool, source: str) -> None:
         path = Path(source)
+        if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}:
+            self._preview_image(path, tool)
+            return
         if tool is Tool.BUNDLE:
             if not path.exists() or not (path.is_dir() or path.suffix.lower() == ".zip"):
                 self._show_problem("INVALID_SOURCE", "Choose a readable folder or ZIP archive.")
@@ -553,6 +729,163 @@ class MainWindow(QMainWindow):
         self._submit_inspection(tool, path, self._bundle_mappings)
         self._refresh_controls(tool)
 
+    def _populate_asset_explorer(self, inspection: BundleInspection) -> None:
+        page = self.tool_pages[Tool.BUNDLE]
+        page.asset_list.clear()
+        self._asset_paths.clear()
+        self._asset_kinds.clear()
+        for asset in inspection.manifest.assets:
+            item = QListWidgetItem(self._asset_label(asset))
+            self._asset_paths[id(item)] = Path(asset.path)
+            self._asset_kinds[id(item)] = asset.kind
+            item.setToolTip(
+                f"{asset.kind.value} · {asset.byte_size:,} bytes · "
+                f"Spine {asset.spine_version or 'version unavailable'} · {asset.path}"
+            )
+            page.asset_list.addItem(item)
+
+    @staticmethod
+    def _asset_label(asset: Asset) -> str:
+        icon = {
+            FileType.SKELETON_JSON: "◈",
+            FileType.SKELETON_BINARY: "◈",
+            FileType.ATLAS: "▦",
+            FileType.TEXTURE: "▧",
+        }.get(asset.kind, "·")
+        return f"{icon}  {asset.filename or Path(asset.path).name}  ·  {asset.kind.value}"
+
+    def _open_asset_item(self, item: QListWidgetItem) -> None:
+        path = self._asset_paths.get(id(item))
+        if path is None:
+            return
+        suffix = path.suffix.lower()
+        if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+            self._preview_image(path, Tool.BUNDLE)
+        elif suffix == ".atlas":
+            self._load_source(Tool.ATLAS, str(path))
+            self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+        elif suffix in {".json", ".skel"}:
+            self._load_source(Tool.SKELETON, str(path))
+            self.navigation.setCurrentRow(list(Tool).index(Tool.SKELETON))
+
+    def _preview_image(self, path: Path, tool: Tool) -> None:
+        page = self.tool_pages[tool]
+        reader = QImageReader(str(path))
+        image = reader.read()
+        if image.isNull():
+            self._show_problem("IMAGE_DECODE_FAILED", reader.errorString())
+            page.preview_label.setText(f"Could not decode {path.name}: {reader.errorString()}")
+            return
+        page.preview_path = path
+        page.preview_pixmap = QPixmap(image)
+        self._fit_preview(tool)
+        fmt = reader.format().toStdString().upper()
+        page.preview_label.setToolTip(
+            f"{image.width()} × {image.height()} · {fmt} · "
+            f"{path.stat().st_size:,} bytes · alpha {'yes' if image.hasAlphaChannel() else 'no'}"
+        )
+        page.preview_label.setAccessibleName(page.preview_label.toolTip())
+        self.inspector_title.setText(path.name)
+        self.inspector_details.setText(page.preview_label.toolTip())
+        self.source_label.setText(str(path))
+        self.status.setText(f"Image preview · {path.name}")
+
+    def _fit_preview(self, tool: Tool) -> None:
+        pixmap = self.tool_pages[tool].preview_pixmap
+        if pixmap is None:
+            return
+        label = self.tool_pages[tool].preview_label
+        label.setPixmap(
+            pixmap.scaled(
+                label.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+    def _open_success_output(self) -> None:
+        path = self._success_output
+        if path is None or not path.exists():
+            return
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _reveal_success_output(self) -> None:
+        path = self._success_output
+        if path is None or not path.exists():
+            return
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        location = path if path.is_dir() else path.parent
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(location)))
+
+    def _show_conversion_success(self, output: Path, description: str) -> None:
+        self._success_output = output
+        self.success_message.setText("Conversion completed")
+        self.success_destination.setText(description)
+        self.success_destination.setToolTip(str(output))
+        self.success_banner.show()
+
+    def _asset_selection_callback(
+        self, tool: Tool
+    ) -> Callable[[QListWidgetItem | None, QListWidgetItem | None], None]:
+        def selected(current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
+            if current is None:
+                return
+            path_value = self._asset_paths.get(id(current))
+            asset_kind = self._asset_kinds.get(id(current))
+            if path_value is None or asset_kind is None:
+                return
+            if asset_kind is FileType.TEXTURE:
+                self._preview_image(path_value, tool)
+            elif asset_kind is FileType.ATLAS:
+                self._preview_atlas_page(path_value, tool)
+            elif asset_kind in {FileType.SKELETON_JSON, FileType.SKELETON_BINARY}:
+                self.inspector_title.setText(path_value.name)
+                self.inspector_details.setText(
+                    f"Skeleton asset · {asset_kind.value}\n{path_value}\n"
+                    "Double-click to inspect conversion metadata or open it in Viewer."
+                )
+
+        return selected
+
+    def _preview_atlas_page(self, atlas_path: Path, tool: Tool) -> None:
+        if self._atlas is None or self._source.get(Tool.ATLAS) != atlas_path:
+            self._load_source(Tool.ATLAS, str(atlas_path))
+            self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+            return
+        if not self._atlas.pages:
+            self._show_problem("ATLAS_NO_PAGES", f"Atlas has no pages: {atlas_path}")
+            return
+        page_index = min(self._atlas_page_index, len(self._atlas.pages) - 1)
+        image_path = atlas_path.parent / self._atlas.pages[page_index].name
+        if image_path.is_file():
+            self._preview_image(image_path, tool)
+            self.inspector_title.setText(f"Atlas page · {self._atlas.pages[page_index].name}")
+            self.inspector_details.setText(
+                f"Atlas: {atlas_path.name}\nPage {page_index + 1} of {len(self._atlas.pages)}\n"
+                f"Regions: {sum(index == page_index for index in self._atlas.region_pages)}"
+            )
+        else:
+            self._show_problem("ATLAS_PAGE_MISSING", f"Atlas page image is missing: {image_path}")
+
+    def _asset_context_callback(self, tool: Tool) -> Callable[[QPoint], None]:
+        def show(position: QPoint) -> None:
+            menu = QMenu(self)
+            preview = menu.addAction("Preview")
+            inspect = menu.addAction("Inspect / open")
+            selected = menu.exec(self.tool_pages[tool].asset_list.mapToGlobal(position))
+            item = self.tool_pages[tool].asset_list.currentItem()
+            if item is not None and selected is preview:
+                self._asset_selection_callback(tool)(item, None)
+            elif item is not None and selected is inspect:
+                self._item_callback(tool)(item)
+
+        return show
+
     def _reset_inspection(self, tool: Tool) -> None:
         page = self.tool_pages[tool]
         page.convert_button.setEnabled(False)
@@ -564,6 +897,7 @@ class MainWindow(QMainWindow):
             self._inspection = None
             self._bundle_mappings = DependencyMappings()
             page.mapping_controls.setVisible(False)
+            page.mapping_scroll.setVisible(False)
             self.inspector_title.setText("INSPECTOR")
             self.inspector_details.setText("Inspecting bundle dependencies…")
         elif tool is Tool.SKELETON:
@@ -614,7 +948,11 @@ class MainWindow(QMainWindow):
         qualified = False
         route_available = False
         if tool is Tool.BUNDLE and self._inspection is not None:
-            selected: list[str] = [item.text(0) for item in page.tree.selectedItems()]
+            selected: list[str] = [
+                self._tree_bundle_ids[id(item)]
+                for item in page.tree.selectedItems()
+                if id(item) in self._tree_bundle_ids
+            ]
             if not selected:
                 selected = [
                     bundle.bundle_id
@@ -626,7 +964,7 @@ class MainWindow(QMainWindow):
                 self._target_bundle_selection = selection_key
                 self._refresh_target_candidates(Tool.BUNDLE)
                 target = self._selected_targets.get(tool, "")
-            qualified = any(
+            qualified = bool(selected) and all(
                 (row := self._inspection.targets.get(bundle, {}).get(target)) is not None
                 and row.qualification.qualified
                 for bundle in selected
@@ -656,7 +994,12 @@ class MainWindow(QMainWindow):
             route_available = target in self.services.atlas_targets(self._atlas_version)
         unresolved = False
         if tool is Tool.BUNDLE and self._inspection is not None:
-            chosen_ids = [item.text(0) for item in page.tree.selectedItems()]
+            chosen_ids = [
+                self._tree_bundle_ids[id(item)]
+                for item in page.tree.selectedItems()
+                if id(item) in self._tree_bundle_ids
+            ]
+            explicitly_selected = bool(chosen_ids)
             if not chosen_ids:
                 chosen_ids = [
                     bundle.bundle_id
@@ -667,6 +1010,10 @@ class MainWindow(QMainWindow):
                 self._inspection.states.get(bundle_id) is not BundleState.READY
                 for bundle_id in chosen_ids
             )
+            # A visible invalid logical bundle must never inherit an implicit READY selection.
+            if explicitly_selected and unresolved:
+                qualified = False
+                route_available = False
         authorized = qualified or (page.experimental.isChecked() and route_available)
         output = self._outputs.get(tool)
         extension_matches = True
@@ -805,11 +1152,8 @@ class MainWindow(QMainWindow):
             )
             page.target.addItem(version)
             index = page.target.count() - 1
+            page.target.setItemData(index, version, Qt.ItemDataRole.UserRole)
             page.target.setItemData(index, f"{status}: {reason}", Qt.ItemDataRole.ToolTipRole)
-            model = page.target.model()
-            model_item = model.item(index) if isinstance(model, QStandardItemModel) else None
-            if model_item is not None:
-                model_item.setEnabled(enabled)
         selected_index = next(
             (i for i in range(page.target.count()) if page.target.itemText(i) == selected), -1
         )
@@ -821,15 +1165,20 @@ class MainWindow(QMainWindow):
             page.target.setCurrentIndex(0)
             self._selected_targets[tool] = page.target.currentText()
         else:
-            page.target.setCurrentIndex(-1)
+            # Keep the requested value across transient candidate refreshes. It remains visibly
+            # selected (as an unavailable item) so the route blocker is actionable and explicit.
+            if selected:
+                page.target.addItem(selected)
+                page.target.setItemData(page.target.count() - 1, selected, Qt.ItemDataRole.UserRole)
+                page.target.setItemData(
+                    page.target.count() - 1,
+                    "Unavailable for the current source or selection; choose another route.",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+                page.target.setCurrentIndex(page.target.count() - 1)
+            else:
+                page.target.setCurrentIndex(-1)
         page.target.blockSignals(False)
-        if selected_index < 0 and selected:
-            self._selected_targets.pop(tool, None)
-            self._show_problem(
-                "TARGET_SELECTION_INVALIDATED",
-                f"The selected target {selected} is not applicable to this source. "
-                "Choose a new target from the current backend candidates.",
-            )
 
     def _convert(self, tool: Tool) -> None:
         page = self.tool_pages[tool]
@@ -898,9 +1247,11 @@ class MainWindow(QMainWindow):
                 page.source_risk.isChecked(),
             )
         elif tool is Tool.SKELETON:
-            if not page.experimental.isChecked() and target != (
-                self._skeleton.version if self._skeleton else ""
-            ):
+            skeleton = self._skeleton
+            if skeleton is None:
+                self._show_problem("SOURCE_NOT_INSPECTED", "Inspect a skeleton before converting.")
+                return
+            if not page.experimental.isChecked() and target != (skeleton.version):
                 capability = next(
                     (c for c in self._skeleton_capabilities if c.target_version == target),
                     None,
@@ -1083,18 +1434,39 @@ class MainWindow(QMainWindow):
                 return
             self._atlas = value.atlas
             source = (
-                request.source
-                if isinstance(request, AtlasInspectionJob)
-                else self._source[tool]
+                request.source if isinstance(request, AtlasInspectionJob) else self._source[tool]
             )
             self._populate_atlas(value.atlas, source)
         elif isinstance(value, SkeletonConversionResult):
             self.status.setText(f"Conversion published: {value.destination}")
+            target_version = (
+                request.target_version if isinstance(request, SkeletonConversionJob) else ""
+            )
+            self._show_conversion_success(
+                value.destination,
+                f"{value.source_version} → {target_version} · {value.destination}",
+            )
             page.open_output_button.setEnabled(True)
             page.open_viewer_button.setEnabled(True)
             page.validate_button.setEnabled(True)
         elif isinstance(value, BundleConversionResult):
             self.status.setText(f"Bundle published: {value.destination}")
+            target = request.target_version if isinstance(request, BundleConversionJob) else ""
+            source_versions = sorted(
+                {
+                    version
+                    for bundle_id in value.bundle.report.selected_bundle_ids
+                    for bundle in (self._inspection.manifest.bundles if self._inspection else ())
+                    if bundle.bundle_id == bundle_id
+                    for version in bundle.versions
+                }
+            )
+            source_label = ", ".join(source_versions) or "source version unavailable"
+            output_format = "ZIP" if value.destination.suffix.lower() == ".zip" else "Folder"
+            self._show_conversion_success(
+                value.destination,
+                f"{source_label} → Spine {target} · {output_format} · {value.destination}",
+            )
             page.open_output_button.setEnabled(True)
             page.open_viewer_button.setEnabled(True)
             self._last_bundle_result = tuple(value.bundle.report.selected_bundle_ids)
@@ -1104,6 +1476,8 @@ class MainWindow(QMainWindow):
             page.validate_button.setEnabled(True)
         elif isinstance(value, AtlasConversionResult):
             self.status.setText(f"Atlas published: {value.destination}")
+            target = request.target_version if isinstance(request, AtlasConversionJob) else ""
+            self._show_conversion_success(value.destination, f"→ {target} · {value.destination}")
             page.open_output_button.setEnabled(True)
             page.open_viewer_button.setEnabled(True)
             page.validate_button.setEnabled(True)
@@ -1150,7 +1524,10 @@ class MainWindow(QMainWindow):
 
     def _populate_bundle(self, inspection: BundleInspection) -> None:
         page = self.tool_pages[Tool.BUNDLE]
+        self._populate_asset_explorer(inspection)
         page.tree.clear()
+        self._tree_item_kinds.clear()
+        self._tree_bundle_ids.clear()
         detected = sorted(
             {version for bundle in inspection.manifest.bundles for version in bundle.versions}
         )
@@ -1166,8 +1543,8 @@ class MainWindow(QMainWindow):
                     ", ".join(bundle.versions),
                 ]
             )
-            item.setData(0, Qt.ItemDataRole.UserRole, "bundle")
-            item.setData(0, Qt.ItemDataRole.UserRole + 1, bundle.bundle_id)
+            self._tree_item_kinds[id(item)] = "bundle"
+            self._tree_bundle_ids[id(item)] = bundle.bundle_id
             page.tree.addTopLevelItem(item)
             for asset_path in (bundle.bundle_id, *bundle.atlases, *bundle.texture_pages):
                 asset = next((a for a in inspection.manifest.assets if a.path == asset_path), None)
@@ -1187,6 +1564,7 @@ class MainWindow(QMainWindow):
                 f"{diagnostic.severity.value.upper()} {diagnostic.code}", diagnostic.message
             )
         page.mapping_controls.setVisible(True)
+        page.mapping_scroll.setVisible(True)
         self._render_mapping_choices(inspection)
         page.format.clear()
         page.format.addItem("ZIP", PackageContainer.ZIP.value)
@@ -1213,9 +1591,7 @@ class MainWindow(QMainWindow):
         )
         self.inspector_title.setText(f"Skeleton {skeleton.version}")
         page.source_version.setText(skeleton.version)
-        page.source_format.setText(
-            self._source[Tool.SKELETON].suffix.lstrip(".").upper()
-        )
+        page.source_format.setText(self._source[Tool.SKELETON].suffix.lstrip(".").upper())
         self.inspector_details.setText(
             f"Format: {self._source[Tool.SKELETON].suffix.lstrip('.').upper()}\n"
             f"Bones: {len(skeleton.bones)}\nSlots: {len(skeleton.slots)}\n"
@@ -1226,9 +1602,8 @@ class MainWindow(QMainWindow):
         page.target.clear()
         previous_target = self._selected_targets.get(Tool.SKELETON)
         page.target.addItem(skeleton.version)
-        page.target.setItemData(
-            0, "Same-version serialization", Qt.ItemDataRole.ToolTipRole
-        )
+        page.target.setItemData(0, skeleton.version, Qt.ItemDataRole.UserRole)
+        page.target.setItemData(0, "Same-version serialization", Qt.ItemDataRole.ToolTipRole)
         for capability in self._skeleton_capabilities:
             qualification = capability.qualification
             qualified = qualification.qualified
@@ -1240,15 +1615,12 @@ class MainWindow(QMainWindow):
             )
             page.target.addItem(capability.target_version)
             index = page.target.count() - 1
+            page.target.setItemData(index, capability.target_version, Qt.ItemDataRole.UserRole)
             page.target.setItemData(
                 index,
                 f"{'Qualified' if qualified else 'Experimental or unavailable'}: {reason}",
                 Qt.ItemDataRole.ToolTipRole,
             )
-            model = page.target.model()
-            model_item = model.item(index) if isinstance(model, QStandardItemModel) else None
-            if model_item is not None:
-                model_item.setEnabled(qualified or page.experimental.isChecked())
         candidate_versions = [page.target.itemText(i) for i in range(page.target.count())]
         previous_target = self._selected_targets.get(Tool.SKELETON)
         selected_target = (
@@ -1308,8 +1680,7 @@ class MainWindow(QMainWindow):
         )
         self.inspector_details.setText(
             f"Pages: {len(atlas.pages)}\nRegions: {len(atlas.regions)}\n"
-            +
-            (
+            + (
                 f"Associated skeleton evidence: Spine {detected}."
                 if detected is not None
                 else (

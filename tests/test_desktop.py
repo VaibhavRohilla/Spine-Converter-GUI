@@ -104,9 +104,7 @@ def test_bundle_mapping_reinspection_passes_same_override_to_conversion(
     source = tmp_path / "mapped-atlas-bundle"
     source.mkdir()
     skeleton = subset()
-    skeleton["slots"] = [
-        {"name": "body", "bone": "root", "attachment": "body"}
-    ]
+    skeleton["slots"] = [{"name": "body", "bone": "root", "attachment": "body"}]
     skeleton["skins"] = [
         {
             "name": "default",
@@ -127,9 +125,7 @@ def test_bundle_mapping_reinspection_passes_same_override_to_conversion(
     _wait(window, application)
     assert window._inspection is not None
     diagnostic = next(
-        row
-        for row in window._inspection.manifest.diagnostics
-        if row.code == "AMBIGUOUS_ATLAS"
+        row for row in window._inspection.manifest.diagnostics if row.code == "AMBIGUOUS_ATLAS"
     )
     candidates_value = diagnostic.context["atlases"]
     assert isinstance(candidates_value, (list, tuple))
@@ -195,9 +191,7 @@ def test_bundle_ui_resolves_ambiguous_texture_with_validated_mapping(
     assert window._inspection is not None
     assert any(d.code == "AMBIGUOUS_TEXTURE" for d in window._inspection.manifest.diagnostics)
     texture_diagnostic = next(
-        item
-        for item in window._inspection.manifest.diagnostics
-        if item.code == "AMBIGUOUS_TEXTURE"
+        item for item in window._inspection.manifest.diagnostics if item.code == "AMBIGUOUS_TEXTURE"
     )
     mapping_key = (
         texture_diagnostic.path or "",
@@ -603,6 +597,30 @@ def test_skeleton_target_is_independent_and_survives_refresh_and_worker_completi
     window.close()
 
 
+def test_target_version_accepts_native_keyboard_selection_and_preserves_blocked_choice(
+    application: QApplication,
+) -> None:
+    window = MainWindow()
+    page = window.tool_pages[Tool.SKELETON]
+    source = Path("tests/fixtures/spine38/golden_ingot.json").resolve()
+    window._load_source(Tool.SKELETON, str(source))
+    _wait(window, application)
+
+    target_index = page.target.findText("4.2.43")
+    assert target_index >= 0
+    page.target.setFocus()
+    page.target.setCurrentIndex(target_index)
+    application.processEvents()
+    assert window._selected_target(Tool.SKELETON) == "4.2.43"
+    window._refresh_controls(Tool.SKELETON)
+    assert page.target.currentText() == "4.2.43"
+
+    page.target.setCurrentIndex(page.target.findText("3.8.75"))
+    application.processEvents()
+    assert window._selected_target(Tool.SKELETON) == "3.8.75"
+    window.close()
+
+
 def test_source_replacement_resets_target_and_requalifies(
     application: QApplication, tmp_path: Path
 ) -> None:
@@ -637,12 +655,8 @@ def test_standalone_atlas_inspection_keeps_targets_unavailable_without_source_ev
     assert window._atlas_version is None
     assert page.target.count() > 0
     assert page.target.currentText() == ""
-    unavailable = next(
-        i for i in range(page.target.count()) if page.target.itemText(i) == "4.2.43"
-    )
-    assert "evidence required" in page.target.itemData(
-        unavailable, Qt.ItemDataRole.ToolTipRole
-    )
+    unavailable = next(i for i in range(page.target.count()) if page.target.itemText(i) == "4.2.43")
+    assert "evidence required" in page.target.itemData(unavailable, Qt.ItemDataRole.ToolTipRole)
     window.close()
 
 
