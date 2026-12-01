@@ -16,20 +16,19 @@ class ApplicationResources:
         """Return the packaged B4 viewer directory for disk-backed WebEngine serving."""
         frozen_root = cast(str | None, getattr(sys, "_MEIPASS", None))
         if isinstance(frozen_root, str):
-            macos_resources = (
-                Path(sys.executable).resolve().parents[1]
-                / "Resources"
-                / "fnx_spine_forge"
-                / "viewer"
-                / "web"
-            )
-            framework_resources = (
-                Path(frozen_root) / "fnx_spine_forge" / "viewer" / "web"
-            )
-            candidate = next(
-                (path for path in (macos_resources, framework_resources) if path.is_dir()),
-                macos_resources,
-            )
+            bundled_resources = Path(frozen_root) / "fnx_spine_forge" / "viewer" / "web"
+            if sys.platform == "darwin":
+                app_resources = (
+                    Path(sys.executable).resolve().parents[1]
+                    / "Resources"
+                    / "fnx_spine_forge"
+                    / "viewer"
+                    / "web"
+                )
+                candidates = (app_resources, bundled_resources)
+            else:
+                candidates = (bundled_resources,)
+            candidate = next((path for path in candidates if path.is_dir()), candidates[0])
         else:
             candidate = Path(str(files("fnx_spine_forge.viewer").joinpath("web")))
         if not candidate.is_dir():

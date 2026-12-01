@@ -29,6 +29,7 @@ pip install -e '.[dev]'
 ```bash
 pip install 'dist/fnx_spine_forge-0.2.0-py3-none-any.whl[desktop]'  # GUI (PySide6 + Pillow)
 pip install 'dist/fnx_spine_forge-0.2.0-py3-none-any.whl[viewer]'   # viewer server (Pillow)
+pip install -e '.[windows-release]'                                  # Windows app packaging tools
 ```
 
 Installed entry points: `fnx-spine-forge` (alias `spine-forge`),

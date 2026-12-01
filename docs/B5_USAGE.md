@@ -9,6 +9,8 @@ fnx-spine-forge-desktop
 
 On macOS arm64, install `.[macos-release]` and run `scripts/build_macos_app.sh` to build `dist/FNX Spine Forge.app`. The app is qualified for restricted internal engineering use and carries an ad hoc signature. Public distribution requires applicable runtime redistribution permission and Developer ID signing/notarization.
 
+On Windows x64, run `scripts/build_windows.ps1` from PowerShell with Python 3.12 available. It creates `dist/windows-x64/FNX-Spine-Forge-windows-x64.zip`; extract the archive and launch `FNX Spine Forge.exe` from its folder. The same build runs from the **Windows package** GitHub Actions workflow. The package is currently unsigned and has not yet been smoke-tested on a clean Windows installation; it is a build candidate, not a signed public release.
+
 Choose a converter from the left navigation. Use **Open file…**, **Open folder…**, or drop a supported source onto its intake panel. Inspection and qualification run in background workers. The Problems panel expands when a diagnostic needs attention.
 
 ## Bundle converter
