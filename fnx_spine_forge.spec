@@ -1,5 +1,10 @@
 # PyInstaller's maintained PySide6 hooks collect imported Qt modules and the
 # WebEngine helper/process resources. Add only application-owned data here.
+import tomllib
+from pathlib import Path
+
+with (Path(__file__).parent / "pyproject.toml").open("rb") as project_file:
+    application_version = tomllib.load(project_file)["project"]["version"]
 
 a = Analysis(
     ["packaging/desktop_entry.py"],
@@ -53,8 +58,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "FNX Spine Forge",
         "CFBundleDisplayName": "FNX Spine Forge",
-        "CFBundleShortVersionString": "0.2.0",
-        "CFBundleVersion": "0.2.0",
+        "CFBundleShortVersionString": application_version,
+        "CFBundleVersion": application_version,
         "NSHighResolutionCapable": True,
         "NSAppTransportSecurity": {"NSAllowsArbitraryLoads": False},
     },

@@ -28,6 +28,9 @@ where = ["src"]
 [tool.setuptools.package-data]
 fnx_spine_forge = ["py.typed", "conversion/*.mjs", "conversion/*.json", "viewer/*.json", "viewer/web/*"]
 
+[tool.setuptools.exclude-package-data]
+fnx_spine_forge = ["viewer/web/*.map"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

@@ -70,7 +70,7 @@ class ViewerServer:
         self.web_files = {
             p.relative_to(web_root).as_posix(): p.read_bytes()
             for p in web_root.rglob("*")
-            if p.is_file()
+            if p.is_file() and p.suffix != ".map"
         }
         owner = self
 
