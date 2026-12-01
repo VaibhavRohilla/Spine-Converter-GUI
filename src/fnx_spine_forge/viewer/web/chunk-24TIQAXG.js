@@ -100,6 +100,46 @@ async function fetchText(url, signal, hash) {
     await fetchBytes(url, signal, hash)
   );
 }
+function normalizeNpotAtlasFilters(atlasText, pages) {
+  const lines = atlasText.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index++) {
+    const name = lines[index]?.trim();
+    const page = name === void 0 ? void 0 : pages[name];
+    const nonPowerOfTwo = page !== void 0 && ((page.width & page.width - 1) !== 0 || (page.height & page.height - 1) !== 0);
+    if (page === void 0 || !nonPowerOfTwo || index > 0 && lines[index - 1]?.trim() !== "")
+      continue;
+    let normalized = false;
+    let repeat = null;
+    for (let metadata = index + 1; metadata < lines.length; metadata++) {
+      const line = lines[metadata];
+      if (line === void 0 || line.trim() === "") break;
+      const separator = line.indexOf(":");
+      if (separator < 0) continue;
+      const field = line.slice(0, separator).trim();
+      if (field === "repeat") repeat = line.slice(separator + 1).trim();
+      if (field !== "filter") continue;
+      const comma = line.indexOf(",", separator + 1);
+      if (comma < 0)
+        throw new ViewerError(
+          "ATLAS_LOAD_FAILED",
+          `Atlas page ${name} has malformed filter metadata.`
+        );
+      lines[metadata] = `${line.slice(0, separator + 1)} Linear,${line.slice(comma + 1)}`;
+      normalized = true;
+    }
+    if (repeat !== null && repeat !== "none")
+      throw new ViewerError(
+        "UNSUPPORTED_RENDER_FEATURE",
+        `WebGL 1 cannot repeat non-power-of-two atlas page ${name}.`
+      );
+    if (!normalized)
+      throw new ViewerError(
+        "ATLAS_LOAD_FAILED",
+        `Non-power-of-two atlas page ${name} has no filter metadata.`
+      );
+  }
+  return lines.join("\n");
+}
 async function loadImage(url, signal, hash, premultiply) {
   const bytes = await fetchBytes(url, signal, hash);
   let image;
@@ -123,6 +163,7 @@ export {
   sha256,
   fetchBytes,
   fetchText,
+  normalizeNpotAtlasFilters,
   loadImage
 };
-//# sourceMappingURL=chunk-KSMY2OZ5.js.map
+//# sourceMappingURL=chunk-24TIQAXG.js.map

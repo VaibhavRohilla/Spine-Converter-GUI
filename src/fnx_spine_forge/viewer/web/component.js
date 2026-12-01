@@ -2,7 +2,7 @@ import {
   SpineViewer,
   cleanDebug,
   createHostBridge
-} from "./chunk-7YGNOL7M.js";
+} from "./chunk-H7N6ZNT7.js";
 import {
   ComparisonSession,
   comparePoses,
@@ -12,7 +12,7 @@ import {
   assetsSchema,
   requestSchema
 } from "./chunk-WW22T4CN.js";
-import "./chunk-KSMY2OZ5.js";
+import "./chunk-24TIQAXG.js";
 import "./chunk-5GWYEONG.js";
 
 // viewer/src/generated/capabilities.ts

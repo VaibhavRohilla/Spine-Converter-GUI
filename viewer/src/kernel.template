@@ -1,7 +1,7 @@
 IMPORT
 import {z} from "zod";
 import type {Assets,Kernel,AnimationEvent,Camera,KernelPose,SlotPose,ConstraintPose} from '../contracts';
-import {fetchBytes,fetchText,loadImage} from '../resources';
+import {fetchBytes,fetchText,loadImage,normalizeNpotAtlasFilters} from '../resources';
 import {ViewerError,cancelled} from '../diagnostics';
 import {admitBinary} from '../binaryPolicy';
 export const createKernel = async (canvas:HTMLCanvasElement, assets:Assets, signal:AbortSignal):Promise<Kernel> => {
@@ -20,7 +20,7 @@ export const createKernel = async (canvas:HTMLCanvasElement, assets:Assets, sign
  const statistics={loadMs:0,textureUploadMs:0,textureCount:0,texturePixels:0,frames:0,updateMs:0,renderMs:0};
  const dispose=()=>{if(disposed)return;disposed=true;renderer?.dispose();renderer=null;for(const t of textures.values())t.dispose();textures.clear();for(const i of images)i.close();images.length=0;statistics.textureCount=0;statistics.texturePixels=0;};
  try {
- const atlasText=await fetchText(assets.atlas,signal,assets.resourceHashes[assets.atlas]??'');
+ const atlasText=normalizeNpotAtlasFilters(await fetchText(assets.atlas,signal,assets.resourceHashes[assets.atlas]??''),assets.pages);
  const alphaModes=new Set(Object.values(assets.pages).map(page=>page.pma));
  ALPHA_CHECK
  const pma=Object.values(assets.pages)[0]?.pma??false;

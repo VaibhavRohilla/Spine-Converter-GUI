@@ -1,5 +1,9 @@
 import { test, expect } from "@playwright/test";
-import { fetchBytes, sha256 } from "../src/resources";
+import {
+  fetchBytes,
+  normalizeNpotAtlasFilters,
+  sha256,
+} from "../src/resources";
 
 const originalFetch = globalThis.fetch;
 const originalLocation = Object.getOwnPropertyDescriptor(
@@ -19,6 +23,42 @@ test.afterEach(() => {
   else Reflect.deleteProperty(globalThis, "location");
 });
 const signal = () => new AbortController().signal;
+
+test("non-power-of-two atlas pages avoid WebGL 1 mipmap filtering", () => {
+  const atlas =
+    "page.webp\n  size: 1795,1069\n  format: RGBA8888\n" +
+    "  filter: MipMapLinearLinear,Linear\n  repeat: none\n\nregion\n" +
+    "  rotate: false\n  bounds: 0,0,16,16\n";
+  const normalized = normalizeNpotAtlasFilters(atlas, {
+    "page.webp": { url: "/page.webp", sha256: "0".repeat(64), width: 1795, height: 1069, pma: false },
+  });
+  expect(normalized).toContain("filter: Linear,Linear");
+  expect(normalized).toContain("repeat: none");
+  expect(normalized).toContain("bounds: 0,0,16,16");
+});
+
+test("power-of-two atlas pages retain their authored mipmap filter", () => {
+  const atlas =
+    "page.png\n  size: 1024,512\n  format: RGBA8888\n" +
+    "  filter: MipMapLinearLinear,Linear\n  repeat: none\n\nregion\n" +
+    "  rotate: false\n  bounds: 0,0,16,16\n";
+  expect(
+    normalizeNpotAtlasFilters(atlas, {
+      "page.png": { url: "/page.png", sha256: "0".repeat(64), width: 1024, height: 512, pma: false },
+    }),
+  ).toBe(atlas);
+});
+
+test("non-power-of-two atlas pages reject unsupported repeat sampling", () => {
+  const atlas =
+    "page.webp\n  size: 1795,1069\n  format: RGBA8888\n" +
+    "  filter: MipMapLinearLinear,Linear\n  repeat: x\n\nregion\n";
+  expect(() =>
+    normalizeNpotAtlasFilters(atlas, {
+      "page.webp": { url: "/page.webp", sha256: "0".repeat(64), width: 1795, height: 1069, pma: false },
+    }),
+  ).toThrow("WebGL 1 cannot repeat non-power-of-two atlas page page.webp.");
+});
 
 for (const status of [200, 503]) {
   test(`rejected response ${status} cancels its body without losing diagnostic`, async () => {

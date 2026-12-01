@@ -1,18 +1,19 @@
 import {
   admitBinary
-} from "./chunk-IAPAV3DS.js";
+} from "./chunk-YRMJESZ5.js";
 import {
   fetchBytes,
   fetchText,
-  loadImage
-} from "./chunk-KSMY2OZ5.js";
+  loadImage,
+  normalizeNpotAtlasFilters
+} from "./chunk-24TIQAXG.js";
 import {
   ViewerError,
   cancelled,
   external_exports
 } from "./chunk-5GWYEONG.js";
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Utils.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Utils.js
 var StringSet = class {
   entries = {};
   size = 0;
@@ -114,6 +115,10 @@ var Color = class _Color {
     color.g = ((value & 65280) >>> 8) / 255;
     color.b = (value & 255) / 255;
   }
+  toRgb888() {
+    const hex = (x) => ("0" + (x * 255).toString(16)).slice(-2);
+    return Number("0x" + hex(this.r) + hex(this.g) + hex(this.b));
+  }
   static fromString(hex) {
     return new _Color().setFromString(hex);
   }
@@ -121,6 +126,7 @@ var Color = class _Color {
 var MathUtils = class _MathUtils {
   static PI = 3.1415927;
   static PI2 = _MathUtils.PI * 2;
+  static invPI2 = 1 / _MathUtils.PI2;
   static radiansToDegrees = 180 / _MathUtils.PI;
   static radDeg = _MathUtils.radiansToDegrees;
   static degreesToRadians = _MathUtils.PI / 180;
@@ -137,6 +143,9 @@ var MathUtils = class _MathUtils {
   }
   static sinDeg(degrees) {
     return Math.sin(degrees * _MathUtils.degRad);
+  }
+  static atan2Deg(y, x) {
+    return Math.atan2(y, x) * _MathUtils.degRad;
   }
   static signum(value) {
     return value > 0 ? 1 : value < 0 ? -1 : 0;
@@ -283,7 +292,7 @@ var Vector2 = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/Attachment.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/Attachment.js
 var Attachment = class {
   name;
   constructor(name) {
@@ -398,7 +407,7 @@ var VertexAttachment = class _VertexAttachment extends Attachment {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/Sequence.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/Sequence.js
 var Sequence = class _Sequence {
   static _nextID = 0;
   id = _Sequence.nextID();
@@ -462,7 +471,7 @@ var SequenceModeValues = [
   SequenceMode.pingpongReverse
 ];
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Animation.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Animation.js
 var Animation = class {
   /** The animation's name, which is unique across all animations in the skeleton. */
   name;
@@ -529,19 +538,28 @@ var Property = {
   scaleY: 4,
   shearX: 5,
   shearY: 6,
-  rgb: 7,
-  alpha: 8,
-  rgb2: 9,
-  attachment: 10,
-  deform: 11,
-  event: 12,
-  drawOrder: 13,
-  ikConstraint: 14,
-  transformConstraint: 15,
-  pathConstraintPosition: 16,
-  pathConstraintSpacing: 17,
-  pathConstraintMix: 18,
-  sequence: 19
+  inherit: 7,
+  rgb: 8,
+  alpha: 9,
+  rgb2: 10,
+  attachment: 11,
+  deform: 12,
+  event: 13,
+  drawOrder: 14,
+  ikConstraint: 15,
+  transformConstraint: 16,
+  pathConstraintPosition: 17,
+  pathConstraintSpacing: 18,
+  pathConstraintMix: 19,
+  physicsConstraintInertia: 20,
+  physicsConstraintStrength: 21,
+  physicsConstraintDamping: 22,
+  physicsConstraintMass: 23,
+  physicsConstraintWind: 24,
+  physicsConstraintGravity: 25,
+  physicsConstraintMix: 26,
+  physicsConstraintReset: 27,
+  sequence: 28
 };
 var Timeline = class {
   propertyIds;
@@ -719,6 +737,94 @@ var CurveTimeline1 = class extends CurveTimeline {
       /*BEZIER*/
     );
   }
+  getRelativeValue(time, alpha, blend, current, setup) {
+    if (time < this.frames[0]) {
+      switch (blend) {
+        case MixBlend.setup:
+          return setup;
+        case MixBlend.first:
+          return current + (setup - current) * alpha;
+      }
+      return current;
+    }
+    let value = this.getCurveValue(time);
+    switch (blend) {
+      case MixBlend.setup:
+        return setup + value * alpha;
+      case MixBlend.first:
+      case MixBlend.replace:
+        value += setup - current;
+    }
+    return current + value * alpha;
+  }
+  getAbsoluteValue(time, alpha, blend, current, setup) {
+    if (time < this.frames[0]) {
+      switch (blend) {
+        case MixBlend.setup:
+          return setup;
+        case MixBlend.first:
+          return current + (setup - current) * alpha;
+      }
+      return current;
+    }
+    let value = this.getCurveValue(time);
+    if (blend == MixBlend.setup)
+      return setup + (value - setup) * alpha;
+    return current + (value - current) * alpha;
+  }
+  getAbsoluteValue2(time, alpha, blend, current, setup, value) {
+    if (time < this.frames[0]) {
+      switch (blend) {
+        case MixBlend.setup:
+          return setup;
+        case MixBlend.first:
+          return current + (setup - current) * alpha;
+      }
+      return current;
+    }
+    if (blend == MixBlend.setup)
+      return setup + (value - setup) * alpha;
+    return current + (value - current) * alpha;
+  }
+  getScaleValue(time, alpha, blend, direction, current, setup) {
+    const frames = this.frames;
+    if (time < frames[0]) {
+      switch (blend) {
+        case MixBlend.setup:
+          return setup;
+        case MixBlend.first:
+          return current + (setup - current) * alpha;
+      }
+      return current;
+    }
+    let value = this.getCurveValue(time) * setup;
+    if (alpha == 1) {
+      if (blend == MixBlend.add)
+        return current + value - setup;
+      return value;
+    }
+    if (direction == MixDirection.mixOut) {
+      switch (blend) {
+        case MixBlend.setup:
+          return setup + (Math.abs(value) * MathUtils.signum(setup) - setup) * alpha;
+        case MixBlend.first:
+        case MixBlend.replace:
+          return current + (Math.abs(value) * MathUtils.signum(current) - current) * alpha;
+      }
+    } else {
+      let s = 0;
+      switch (blend) {
+        case MixBlend.setup:
+          s = Math.abs(setup) * MathUtils.signum(value);
+          return s + (value - s) * alpha;
+        case MixBlend.first:
+        case MixBlend.replace:
+          s = Math.abs(current) * MathUtils.signum(value);
+          return s + (value - s) * alpha;
+      }
+    }
+    return current + (value - setup) * alpha;
+  }
 };
 var CurveTimeline2 = class extends CurveTimeline {
   /** @param bezierCount The maximum number of Bezier curves. See {@link #shrink(int)}.
@@ -753,30 +859,8 @@ var RotateTimeline = class extends CurveTimeline1 {
   }
   apply(skeleton, lastTime, time, events, alpha, blend, direction) {
     let bone = skeleton.bones[this.boneIndex];
-    if (!bone.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          bone.rotation = bone.data.rotation;
-          return;
-        case MixBlend.first:
-          bone.rotation += (bone.data.rotation - bone.rotation) * alpha;
-      }
-      return;
-    }
-    let r = this.getCurveValue(time);
-    switch (blend) {
-      case MixBlend.setup:
-        bone.rotation = bone.data.rotation + r * alpha;
-        break;
-      case MixBlend.first:
-      case MixBlend.replace:
-        r += bone.data.rotation - bone.rotation;
-      case MixBlend.add:
-        bone.rotation += r * alpha;
-    }
+    if (bone.active)
+      bone.rotation = this.getRelativeValue(time, alpha, blend, bone.rotation, bone.data.rotation);
   }
 };
 var TranslateTimeline = class extends CurveTimeline2 {
@@ -887,31 +971,8 @@ var TranslateXTimeline = class extends CurveTimeline1 {
   }
   apply(skeleton, lastTime, time, events, alpha, blend, direction) {
     let bone = skeleton.bones[this.boneIndex];
-    if (!bone.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          bone.x = bone.data.x;
-          return;
-        case MixBlend.first:
-          bone.x += (bone.data.x - bone.x) * alpha;
-      }
-      return;
-    }
-    let x = this.getCurveValue(time);
-    switch (blend) {
-      case MixBlend.setup:
-        bone.x = bone.data.x + x * alpha;
-        break;
-      case MixBlend.first:
-      case MixBlend.replace:
-        bone.x += (bone.data.x + x - bone.x) * alpha;
-        break;
-      case MixBlend.add:
-        bone.x += x * alpha;
-    }
+    if (bone.active)
+      bone.x = this.getRelativeValue(time, alpha, blend, bone.x, bone.data.x);
   }
 };
 var TranslateYTimeline = class extends CurveTimeline1 {
@@ -922,31 +983,8 @@ var TranslateYTimeline = class extends CurveTimeline1 {
   }
   apply(skeleton, lastTime, time, events, alpha, blend, direction) {
     let bone = skeleton.bones[this.boneIndex];
-    if (!bone.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          bone.y = bone.data.y;
-          return;
-        case MixBlend.first:
-          bone.y += (bone.data.y - bone.y) * alpha;
-      }
-      return;
-    }
-    let y = this.getCurveValue(time);
-    switch (blend) {
-      case MixBlend.setup:
-        bone.y = bone.data.y + y * alpha;
-        break;
-      case MixBlend.first:
-      case MixBlend.replace:
-        bone.y += (bone.data.y + y - bone.y) * alpha;
-        break;
-      case MixBlend.add:
-        bone.y += y * alpha;
-    }
+    if (bone.active)
+      bone.y = this.getRelativeValue(time, alpha, blend, bone.y, bone.data.y);
   }
 };
 var ScaleTimeline = class extends CurveTimeline2 {
@@ -1095,57 +1133,8 @@ var ScaleXTimeline = class extends CurveTimeline1 {
   }
   apply(skeleton, lastTime, time, events, alpha, blend, direction) {
     let bone = skeleton.bones[this.boneIndex];
-    if (!bone.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          bone.scaleX = bone.data.scaleX;
-          return;
-        case MixBlend.first:
-          bone.scaleX += (bone.data.scaleX - bone.scaleX) * alpha;
-      }
-      return;
-    }
-    let x = this.getCurveValue(time) * bone.data.scaleX;
-    if (alpha == 1) {
-      if (blend == MixBlend.add)
-        bone.scaleX += x - bone.data.scaleX;
-      else
-        bone.scaleX = x;
-    } else {
-      let bx = 0;
-      if (direction == MixDirection.mixOut) {
-        switch (blend) {
-          case MixBlend.setup:
-            bx = bone.data.scaleX;
-            bone.scaleX = bx + (Math.abs(x) * MathUtils.signum(bx) - bx) * alpha;
-            break;
-          case MixBlend.first:
-          case MixBlend.replace:
-            bx = bone.scaleX;
-            bone.scaleX = bx + (Math.abs(x) * MathUtils.signum(bx) - bx) * alpha;
-            break;
-          case MixBlend.add:
-            bone.scaleX += (x - bone.data.scaleX) * alpha;
-        }
-      } else {
-        switch (blend) {
-          case MixBlend.setup:
-            bx = Math.abs(bone.data.scaleX) * MathUtils.signum(x);
-            bone.scaleX = bx + (x - bx) * alpha;
-            break;
-          case MixBlend.first:
-          case MixBlend.replace:
-            bx = Math.abs(bone.scaleX) * MathUtils.signum(x);
-            bone.scaleX = bx + (x - bx) * alpha;
-            break;
-          case MixBlend.add:
-            bone.scaleX += (x - bone.data.scaleX) * alpha;
-        }
-      }
-    }
+    if (bone.active)
+      bone.scaleX = this.getScaleValue(time, alpha, blend, direction, bone.scaleX, bone.data.scaleX);
   }
 };
 var ScaleYTimeline = class extends CurveTimeline1 {
@@ -1156,57 +1145,8 @@ var ScaleYTimeline = class extends CurveTimeline1 {
   }
   apply(skeleton, lastTime, time, events, alpha, blend, direction) {
     let bone = skeleton.bones[this.boneIndex];
-    if (!bone.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          bone.scaleY = bone.data.scaleY;
-          return;
-        case MixBlend.first:
-          bone.scaleY += (bone.data.scaleY - bone.scaleY) * alpha;
-      }
-      return;
-    }
-    let y = this.getCurveValue(time) * bone.data.scaleY;
-    if (alpha == 1) {
-      if (blend == MixBlend.add)
-        bone.scaleY += y - bone.data.scaleY;
-      else
-        bone.scaleY = y;
-    } else {
-      let by = 0;
-      if (direction == MixDirection.mixOut) {
-        switch (blend) {
-          case MixBlend.setup:
-            by = bone.data.scaleY;
-            bone.scaleY = by + (Math.abs(y) * MathUtils.signum(by) - by) * alpha;
-            break;
-          case MixBlend.first:
-          case MixBlend.replace:
-            by = bone.scaleY;
-            bone.scaleY = by + (Math.abs(y) * MathUtils.signum(by) - by) * alpha;
-            break;
-          case MixBlend.add:
-            bone.scaleY += (y - bone.data.scaleY) * alpha;
-        }
-      } else {
-        switch (blend) {
-          case MixBlend.setup:
-            by = Math.abs(bone.data.scaleY) * MathUtils.signum(y);
-            bone.scaleY = by + (y - by) * alpha;
-            break;
-          case MixBlend.first:
-          case MixBlend.replace:
-            by = Math.abs(bone.scaleY) * MathUtils.signum(y);
-            bone.scaleY = by + (y - by) * alpha;
-            break;
-          case MixBlend.add:
-            bone.scaleY += (y - bone.data.scaleY) * alpha;
-        }
-      }
-    }
+    if (bone.active)
+      bone.scaleY = this.getScaleValue(time, alpha, blend, direction, bone.scaleY, bone.data.scaleY);
   }
 };
 var ShearTimeline = class extends CurveTimeline2 {
@@ -1317,31 +1257,8 @@ var ShearXTimeline = class extends CurveTimeline1 {
   }
   apply(skeleton, lastTime, time, events, alpha, blend, direction) {
     let bone = skeleton.bones[this.boneIndex];
-    if (!bone.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          bone.shearX = bone.data.shearX;
-          return;
-        case MixBlend.first:
-          bone.shearX += (bone.data.shearX - bone.shearX) * alpha;
-      }
-      return;
-    }
-    let x = this.getCurveValue(time);
-    switch (blend) {
-      case MixBlend.setup:
-        bone.shearX = bone.data.shearX + x * alpha;
-        break;
-      case MixBlend.first:
-      case MixBlend.replace:
-        bone.shearX += (bone.data.shearX + x - bone.shearX) * alpha;
-        break;
-      case MixBlend.add:
-        bone.shearX += x * alpha;
-    }
+    if (bone.active)
+      bone.shearX = this.getRelativeValue(time, alpha, blend, bone.shearX, bone.data.shearX);
   }
 };
 var ShearYTimeline = class extends CurveTimeline1 {
@@ -1352,31 +1269,49 @@ var ShearYTimeline = class extends CurveTimeline1 {
   }
   apply(skeleton, lastTime, time, events, alpha, blend, direction) {
     let bone = skeleton.bones[this.boneIndex];
+    if (bone.active)
+      bone.shearY = this.getRelativeValue(time, alpha, blend, bone.shearY, bone.data.shearY);
+  }
+};
+var InheritTimeline = class extends Timeline {
+  boneIndex = 0;
+  constructor(frameCount, boneIndex) {
+    super(frameCount, [Property.inherit + "|" + boneIndex]);
+    this.boneIndex = boneIndex;
+  }
+  getFrameEntries() {
+    return 2;
+  }
+  /** Sets the transform mode for the specified frame.
+   * @param frame Between 0 and <code>frameCount</code>, inclusive.
+   * @param time The frame time in seconds. */
+  setFrame(frame, time, inherit) {
+    frame *= 2;
+    this.frames[frame] = time;
+    this.frames[
+      frame + 1
+      /*INHERIT*/
+    ] = inherit;
+  }
+  apply(skeleton, lastTime, time, events, alpha, blend, direction) {
+    let bone = skeleton.bones[this.boneIndex];
     if (!bone.active)
       return;
     let frames = this.frames;
     if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          bone.shearY = bone.data.shearY;
-          return;
-        case MixBlend.first:
-          bone.shearY += (bone.data.shearY - bone.shearY) * alpha;
-      }
+      if (blend == MixBlend.setup || blend == MixBlend.first)
+        bone.inherit = bone.data.inherit;
       return;
     }
-    let y = this.getCurveValue(time);
-    switch (blend) {
-      case MixBlend.setup:
-        bone.shearY = bone.data.shearY + y * alpha;
-        break;
-      case MixBlend.first:
-      case MixBlend.replace:
-        bone.shearY += (bone.data.shearY + y - bone.shearY) * alpha;
-        break;
-      case MixBlend.add:
-        bone.shearY += y * alpha;
-    }
+    bone.inherit = this.frames[
+      Timeline.search(
+        frames,
+        time,
+        2
+        /*ENTRIES*/
+      ) + 1
+      /*INHERIT*/
+    ];
   }
 };
 var RGBATimeline = class extends CurveTimeline {
@@ -2540,13 +2475,13 @@ var DrawOrderTimeline = class _DrawOrderTimeline extends Timeline {
   }
 };
 var IkConstraintTimeline = class extends CurveTimeline {
-  /** The index of the IK constraint slot in {@link Skeleton#ikConstraints} that will be changed. */
-  ikConstraintIndex = 0;
+  /** The index of the IK constraint in {@link Skeleton#getIkConstraints()} that will be changed when this timeline is applied */
+  constraintIndex = 0;
   constructor(frameCount, bezierCount, ikConstraintIndex) {
     super(frameCount, bezierCount, [
       Property.ikConstraint + "|" + ikConstraintIndex
     ]);
-    this.ikConstraintIndex = ikConstraintIndex;
+    this.constraintIndex = ikConstraintIndex;
   }
   getFrameEntries() {
     return 6;
@@ -2577,7 +2512,7 @@ var IkConstraintTimeline = class extends CurveTimeline {
     ] = stretch ? 1 : 0;
   }
   apply(skeleton, lastTime, time, firedEvents, alpha, blend, direction) {
-    let constraint = skeleton.ikConstraints[this.ikConstraintIndex];
+    let constraint = skeleton.ikConstraints[this.constraintIndex];
     if (!constraint.active)
       return;
     let frames = this.frames;
@@ -2703,12 +2638,12 @@ var IkConstraintTimeline = class extends CurveTimeline {
 };
 var TransformConstraintTimeline = class extends CurveTimeline {
   /** The index of the transform constraint slot in {@link Skeleton#transformConstraints} that will be changed. */
-  transformConstraintIndex = 0;
+  constraintIndex = 0;
   constructor(frameCount, bezierCount, transformConstraintIndex) {
     super(frameCount, bezierCount, [
       Property.transformConstraint + "|" + transformConstraintIndex
     ]);
-    this.transformConstraintIndex = transformConstraintIndex;
+    this.constraintIndex = transformConstraintIndex;
   }
   getFrameEntries() {
     return 7;
@@ -2744,7 +2679,7 @@ var TransformConstraintTimeline = class extends CurveTimeline {
     ] = mixShearY;
   }
   apply(skeleton, lastTime, time, firedEvents, alpha, blend, direction) {
-    let constraint = skeleton.transformConstraints[this.transformConstraintIndex];
+    let constraint = skeleton.transformConstraints[this.constraintIndex];
     if (!constraint.active)
       return;
     let frames = this.frames;
@@ -2925,71 +2860,42 @@ var TransformConstraintTimeline = class extends CurveTimeline {
   }
 };
 var PathConstraintPositionTimeline = class extends CurveTimeline1 {
-  /** The index of the path constraint slot in {@link Skeleton#pathConstraints} that will be changed. */
-  pathConstraintIndex = 0;
+  /** The index of the path constraint in {@link Skeleton#getPathConstraints()} that will be changed when this timeline is
+   * applied. */
+  constraintIndex = 0;
   constructor(frameCount, bezierCount, pathConstraintIndex) {
     super(frameCount, bezierCount, Property.pathConstraintPosition + "|" + pathConstraintIndex);
-    this.pathConstraintIndex = pathConstraintIndex;
+    this.constraintIndex = pathConstraintIndex;
   }
   apply(skeleton, lastTime, time, firedEvents, alpha, blend, direction) {
-    let constraint = skeleton.pathConstraints[this.pathConstraintIndex];
-    if (!constraint.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          constraint.position = constraint.data.position;
-          return;
-        case MixBlend.first:
-          constraint.position += (constraint.data.position - constraint.position) * alpha;
-      }
-      return;
-    }
-    let position = this.getCurveValue(time);
-    if (blend == MixBlend.setup)
-      constraint.position = constraint.data.position + (position - constraint.data.position) * alpha;
-    else
-      constraint.position += (position - constraint.position) * alpha;
+    let constraint = skeleton.pathConstraints[this.constraintIndex];
+    if (constraint.active)
+      constraint.position = this.getAbsoluteValue(time, alpha, blend, constraint.position, constraint.data.position);
   }
 };
 var PathConstraintSpacingTimeline = class extends CurveTimeline1 {
-  /** The index of the path constraint slot in {@link Skeleton#getPathConstraints()} that will be changed. */
-  pathConstraintIndex = 0;
+  /** The index of the path constraint in {@link Skeleton#getPathConstraints()} that will be changed when this timeline is
+   * applied. */
+  constraintIndex = 0;
   constructor(frameCount, bezierCount, pathConstraintIndex) {
     super(frameCount, bezierCount, Property.pathConstraintSpacing + "|" + pathConstraintIndex);
-    this.pathConstraintIndex = pathConstraintIndex;
+    this.constraintIndex = pathConstraintIndex;
   }
   apply(skeleton, lastTime, time, firedEvents, alpha, blend, direction) {
-    let constraint = skeleton.pathConstraints[this.pathConstraintIndex];
-    if (!constraint.active)
-      return;
-    let frames = this.frames;
-    if (time < frames[0]) {
-      switch (blend) {
-        case MixBlend.setup:
-          constraint.spacing = constraint.data.spacing;
-          return;
-        case MixBlend.first:
-          constraint.spacing += (constraint.data.spacing - constraint.spacing) * alpha;
-      }
-      return;
-    }
-    let spacing = this.getCurveValue(time);
-    if (blend == MixBlend.setup)
-      constraint.spacing = constraint.data.spacing + (spacing - constraint.data.spacing) * alpha;
-    else
-      constraint.spacing += (spacing - constraint.spacing) * alpha;
+    let constraint = skeleton.pathConstraints[this.constraintIndex];
+    if (constraint.active)
+      constraint.spacing = this.getAbsoluteValue(time, alpha, blend, constraint.spacing, constraint.data.spacing);
   }
 };
 var PathConstraintMixTimeline = class extends CurveTimeline {
-  /** The index of the path constraint slot in {@link Skeleton#getPathConstraints()} that will be changed. */
-  pathConstraintIndex = 0;
+  /** The index of the path constraint in {@link Skeleton#getPathConstraints()} that will be changed when this timeline is
+   * applied. */
+  constraintIndex = 0;
   constructor(frameCount, bezierCount, pathConstraintIndex) {
     super(frameCount, bezierCount, [
       Property.pathConstraintMix + "|" + pathConstraintIndex
     ]);
-    this.pathConstraintIndex = pathConstraintIndex;
+    this.constraintIndex = pathConstraintIndex;
   }
   getFrameEntries() {
     return 4;
@@ -3012,7 +2918,7 @@ var PathConstraintMixTimeline = class extends CurveTimeline {
     ] = mixY;
   }
   apply(skeleton, lastTime, time, firedEvents, alpha, blend, direction) {
-    let constraint = skeleton.pathConstraints[this.pathConstraintIndex];
+    let constraint = skeleton.pathConstraints[this.constraintIndex];
     if (!constraint.active)
       return;
     let frames = this.frames;
@@ -3119,6 +3025,195 @@ var PathConstraintMixTimeline = class extends CurveTimeline {
     }
   }
 };
+var PhysicsConstraintTimeline = class extends CurveTimeline1 {
+  /** The index of the physics constraint in {@link Skeleton#getPhysicsConstraints()} that will be changed when this timeline
+   * is applied, or -1 if all physics constraints in the skeleton will be changed. */
+  constraintIndex = 0;
+  /** @param physicsConstraintIndex -1 for all physics constraints in the skeleton. */
+  constructor(frameCount, bezierCount, physicsConstraintIndex, property) {
+    super(frameCount, bezierCount, property + "|" + physicsConstraintIndex);
+    this.constraintIndex = physicsConstraintIndex;
+  }
+  apply(skeleton, lastTime, time, firedEvents, alpha, blend, direction) {
+    let constraint;
+    if (this.constraintIndex == -1) {
+      const value = time >= this.frames[0] ? this.getCurveValue(time) : 0;
+      for (const constraint2 of skeleton.physicsConstraints) {
+        if (constraint2.active && this.global(constraint2.data))
+          this.set(constraint2, this.getAbsoluteValue2(time, alpha, blend, this.get(constraint2), this.setup(constraint2), value));
+      }
+    } else {
+      constraint = skeleton.physicsConstraints[this.constraintIndex];
+      if (constraint.active)
+        this.set(constraint, this.getAbsoluteValue(time, alpha, blend, this.get(constraint), this.setup(constraint)));
+    }
+  }
+};
+var PhysicsConstraintInertiaTimeline = class extends PhysicsConstraintTimeline {
+  constructor(frameCount, bezierCount, physicsConstraintIndex) {
+    super(frameCount, bezierCount, physicsConstraintIndex, Property.physicsConstraintInertia);
+  }
+  setup(constraint) {
+    return constraint.data.inertia;
+  }
+  get(constraint) {
+    return constraint.inertia;
+  }
+  set(constraint, value) {
+    constraint.inertia = value;
+  }
+  global(constraint) {
+    return constraint.inertiaGlobal;
+  }
+};
+var PhysicsConstraintStrengthTimeline = class extends PhysicsConstraintTimeline {
+  constructor(frameCount, bezierCount, physicsConstraintIndex) {
+    super(frameCount, bezierCount, physicsConstraintIndex, Property.physicsConstraintStrength);
+  }
+  setup(constraint) {
+    return constraint.data.strength;
+  }
+  get(constraint) {
+    return constraint.strength;
+  }
+  set(constraint, value) {
+    constraint.strength = value;
+  }
+  global(constraint) {
+    return constraint.strengthGlobal;
+  }
+};
+var PhysicsConstraintDampingTimeline = class extends PhysicsConstraintTimeline {
+  constructor(frameCount, bezierCount, physicsConstraintIndex) {
+    super(frameCount, bezierCount, physicsConstraintIndex, Property.physicsConstraintDamping);
+  }
+  setup(constraint) {
+    return constraint.data.damping;
+  }
+  get(constraint) {
+    return constraint.damping;
+  }
+  set(constraint, value) {
+    constraint.damping = value;
+  }
+  global(constraint) {
+    return constraint.dampingGlobal;
+  }
+};
+var PhysicsConstraintMassTimeline = class extends PhysicsConstraintTimeline {
+  constructor(frameCount, bezierCount, physicsConstraintIndex) {
+    super(frameCount, bezierCount, physicsConstraintIndex, Property.physicsConstraintMass);
+  }
+  setup(constraint) {
+    return 1 / constraint.data.massInverse;
+  }
+  get(constraint) {
+    return 1 / constraint.massInverse;
+  }
+  set(constraint, value) {
+    constraint.massInverse = 1 / value;
+  }
+  global(constraint) {
+    return constraint.massGlobal;
+  }
+};
+var PhysicsConstraintWindTimeline = class extends PhysicsConstraintTimeline {
+  constructor(frameCount, bezierCount, physicsConstraintIndex) {
+    super(frameCount, bezierCount, physicsConstraintIndex, Property.physicsConstraintWind);
+  }
+  setup(constraint) {
+    return constraint.data.wind;
+  }
+  get(constraint) {
+    return constraint.wind;
+  }
+  set(constraint, value) {
+    constraint.wind = value;
+  }
+  global(constraint) {
+    return constraint.windGlobal;
+  }
+};
+var PhysicsConstraintGravityTimeline = class extends PhysicsConstraintTimeline {
+  constructor(frameCount, bezierCount, physicsConstraintIndex) {
+    super(frameCount, bezierCount, physicsConstraintIndex, Property.physicsConstraintGravity);
+  }
+  setup(constraint) {
+    return constraint.data.gravity;
+  }
+  get(constraint) {
+    return constraint.gravity;
+  }
+  set(constraint, value) {
+    constraint.gravity = value;
+  }
+  global(constraint) {
+    return constraint.gravityGlobal;
+  }
+};
+var PhysicsConstraintMixTimeline = class extends PhysicsConstraintTimeline {
+  constructor(frameCount, bezierCount, physicsConstraintIndex) {
+    super(frameCount, bezierCount, physicsConstraintIndex, Property.physicsConstraintMix);
+  }
+  setup(constraint) {
+    return constraint.data.mix;
+  }
+  get(constraint) {
+    return constraint.mix;
+  }
+  set(constraint, value) {
+    constraint.mix = value;
+  }
+  global(constraint) {
+    return constraint.mixGlobal;
+  }
+};
+var PhysicsConstraintResetTimeline = class _PhysicsConstraintResetTimeline extends Timeline {
+  static propertyIds = [Property.physicsConstraintReset.toString()];
+  /** The index of the physics constraint in {@link Skeleton#getPhysicsConstraints()} that will be reset when this timeline is
+  * applied, or -1 if all physics constraints in the skeleton will be reset. */
+  constraintIndex;
+  /** @param physicsConstraintIndex -1 for all physics constraints in the skeleton. */
+  constructor(frameCount, physicsConstraintIndex) {
+    super(frameCount, _PhysicsConstraintResetTimeline.propertyIds);
+    this.constraintIndex = physicsConstraintIndex;
+  }
+  getFrameCount() {
+    return this.frames.length;
+  }
+  /** Sets the time for the specified frame.
+   * @param frame Between 0 and <code>frameCount</code>, inclusive. */
+  setFrame(frame, time) {
+    this.frames[frame] = time;
+  }
+  /** Resets the physics constraint when frames > <code>lastTime</code> and <= <code>time</code>. */
+  apply(skeleton, lastTime, time, firedEvents, alpha, blend, direction) {
+    let constraint;
+    if (this.constraintIndex != -1) {
+      constraint = skeleton.physicsConstraints[this.constraintIndex];
+      if (!constraint.active)
+        return;
+    }
+    const frames = this.frames;
+    if (lastTime > time) {
+      this.apply(skeleton, lastTime, Number.MAX_VALUE, [], alpha, blend, direction);
+      lastTime = -1;
+    } else if (lastTime >= frames[frames.length - 1])
+      return;
+    if (time < frames[0])
+      return;
+    if (lastTime < frames[0] || time >= frames[Timeline.search1(frames, lastTime) + 1]) {
+      if (constraint != null)
+        constraint.reset();
+      else {
+        for (const constraint2 of skeleton.physicsConstraints) {
+          if (constraint2.active)
+            constraint2.reset();
+        }
+      }
+    }
+  }
+};
 var SequenceTimeline = class _SequenceTimeline extends Timeline {
   static ENTRIES = 3;
   static MODE = 1;
@@ -3209,7 +3304,7 @@ var SequenceTimeline = class _SequenceTimeline extends Timeline {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/AnimationState.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/AnimationState.js
 var AnimationState = class _AnimationState {
   static _emptyAnimation = new Animation("<empty>", [], 0);
   static emptyAnimation() {
@@ -3325,11 +3420,12 @@ var AnimationState = class _AnimationState {
         continue;
       applied = true;
       let blend = i2 == 0 ? MixBlend.first : current.mixBlend;
-      let mix = current.alpha;
+      let alpha = current.alpha;
       if (current.mixingFrom)
-        mix *= this.applyMixingFrom(current, skeleton, blend);
+        alpha *= this.applyMixingFrom(current, skeleton, blend);
       else if (current.trackTime >= current.trackEnd && !current.next)
-        mix = 0;
+        alpha = 0;
+      let attachments = alpha >= current.alphaAttachmentThreshold;
       let animationLast = current.animationLast, animationTime = current.getAnimationTime(), applyTime = animationTime;
       let applyEvents = events;
       if (current.reverse) {
@@ -3338,14 +3434,16 @@ var AnimationState = class _AnimationState {
       }
       let timelines = current.animation.timelines;
       let timelineCount = timelines.length;
-      if (i2 == 0 && mix == 1 || blend == MixBlend.add) {
+      if (i2 == 0 && alpha == 1 || blend == MixBlend.add) {
+        if (i2 == 0)
+          attachments = true;
         for (let ii = 0; ii < timelineCount; ii++) {
-          Utils.webkit602BugfixHelper(mix, blend);
+          Utils.webkit602BugfixHelper(alpha, blend);
           var timeline = timelines[ii];
           if (timeline instanceof AttachmentTimeline)
-            this.applyAttachmentTimeline(timeline, skeleton, applyTime, blend, true);
+            this.applyAttachmentTimeline(timeline, skeleton, applyTime, blend, attachments);
           else
-            timeline.apply(skeleton, animationLast, applyTime, applyEvents, mix, blend, MixDirection.mixIn);
+            timeline.apply(skeleton, animationLast, applyTime, applyEvents, alpha, blend, MixDirection.mixIn);
         }
       } else {
         let timelineMode = current.timelineMode;
@@ -3357,12 +3455,12 @@ var AnimationState = class _AnimationState {
           let timeline2 = timelines[ii];
           let timelineBlend = timelineMode[ii] == SUBSEQUENT ? blend : MixBlend.setup;
           if (!shortestRotation && timeline2 instanceof RotateTimeline) {
-            this.applyRotateTimeline(timeline2, skeleton, applyTime, mix, timelineBlend, current.timelinesRotation, ii << 1, firstFrame);
+            this.applyRotateTimeline(timeline2, skeleton, applyTime, alpha, timelineBlend, current.timelinesRotation, ii << 1, firstFrame);
           } else if (timeline2 instanceof AttachmentTimeline) {
-            this.applyAttachmentTimeline(timeline2, skeleton, applyTime, blend, true);
+            this.applyAttachmentTimeline(timeline2, skeleton, applyTime, blend, attachments);
           } else {
-            Utils.webkit602BugfixHelper(mix, blend);
-            timeline2.apply(skeleton, animationLast, applyTime, applyEvents, mix, timelineBlend, MixDirection.mixIn);
+            Utils.webkit602BugfixHelper(alpha, blend);
+            timeline2.apply(skeleton, animationLast, applyTime, applyEvents, alpha, timelineBlend, MixDirection.mixIn);
           }
         }
       }
@@ -3400,7 +3498,7 @@ var AnimationState = class _AnimationState {
       if (blend != MixBlend.first)
         blend = from.mixBlend;
     }
-    let attachments = mix < from.attachmentThreshold, drawOrder = mix < from.drawOrderThreshold;
+    let attachments = mix < from.mixAttachmentThreshold, drawOrder = mix < from.mixDrawOrderThreshold;
     let timelines = from.animation.timelines;
     let timelineCount = timelines.length;
     let alphaHold = from.alpha * to.interruptAlpha, alphaMix = alphaHold * (1 - mix);
@@ -3455,7 +3553,7 @@ var AnimationState = class _AnimationState {
         if (!shortestRotation && timeline instanceof RotateTimeline)
           this.applyRotateTimeline(timeline, skeleton, applyTime, alpha, timelineBlend, from.timelinesRotation, i << 1, firstFrame);
         else if (timeline instanceof AttachmentTimeline)
-          this.applyAttachmentTimeline(timeline, skeleton, applyTime, timelineBlend, attachments);
+          this.applyAttachmentTimeline(timeline, skeleton, applyTime, timelineBlend, attachments && alpha >= from.alphaAttachmentThreshold);
         else {
           Utils.webkit602BugfixHelper(alpha, blend);
           if (drawOrder && timeline instanceof DrawOrderTimeline && timelineBlend == MixBlend.setup)
@@ -3515,7 +3613,7 @@ var AnimationState = class _AnimationState {
       r2 = bone.data.rotation + timeline.getCurveValue(time);
     }
     let total = 0, diff = r2 - r1;
-    diff -= (16384 - (16384.499999999996 - diff / 360 | 0)) * 360;
+    diff -= Math.ceil(diff / 360 - 0.5) * 360;
     if (diff == 0) {
       total = timelinesRotation[i];
     } else {
@@ -3527,13 +3625,18 @@ var AnimationState = class _AnimationState {
         lastTotal = timelinesRotation[i];
         lastDiff = timelinesRotation[i + 1];
       }
-      let current = diff > 0, dir = lastTotal >= 0;
-      if (MathUtils.signum(lastDiff) != MathUtils.signum(diff) && Math.abs(lastDiff) <= 90) {
-        if (Math.abs(lastTotal) > 180)
-          lastTotal += 360 * MathUtils.signum(lastTotal);
-        dir = current;
+      let loops = lastTotal - lastTotal % 360;
+      total = diff + loops;
+      let current = diff >= 0, dir = lastTotal >= 0;
+      if (Math.abs(lastDiff) <= 90 && MathUtils.signum(lastDiff) != MathUtils.signum(diff)) {
+        if (Math.abs(lastTotal - loops) > 180) {
+          total += 360 * MathUtils.signum(lastTotal);
+          dir = current;
+        } else if (loops != 0)
+          total -= 360 * MathUtils.signum(lastTotal);
+        else
+          dir = current;
       }
-      total = diff + lastTotal - lastTotal % 360;
       if (dir != current)
         total += 360 * MathUtils.signum(lastTotal);
       timelinesRotation[i] = total;
@@ -3556,9 +3659,14 @@ var AnimationState = class _AnimationState {
       this.queue.event(entry, event);
     }
     let complete = false;
-    if (entry.loop)
-      complete = duration == 0 || trackLastWrapped > entry.trackTime % duration;
-    else
+    if (entry.loop) {
+      if (duration == 0)
+        complete = true;
+      else {
+        const cycles = Math.floor(entry.trackTime / duration);
+        complete = cycles > 0 && cycles > Math.floor(entry.trackLast / duration);
+      }
+    } else
       complete = animationTime >= animationEnd && entry.animationLast < animationEnd;
     if (complete)
       this.queue.complete(entry);
@@ -3767,8 +3875,9 @@ var AnimationState = class _AnimationState {
     entry.reverse = false;
     entry.shortestRotation = false;
     entry.eventThreshold = 0;
-    entry.attachmentThreshold = 0;
-    entry.drawOrderThreshold = 0;
+    entry.alphaAttachmentThreshold = 0;
+    entry.mixAttachmentThreshold = 0;
+    entry.mixDrawOrderThreshold = 0;
     entry.animationStart = 0;
     entry.animationEnd = animation.duration;
     entry.animationLast = -1;
@@ -3923,11 +4032,14 @@ var TrackEntry = class {
   /** When the mix percentage ({@link #mixtime} / {@link #mixDuration}) is less than the
    * `attachmentThreshold`, attachment timelines are applied while this animation is being mixed out. Defaults to
    * 0, so attachment timelines are not applied while this animation is being mixed out. */
-  attachmentThreshold = 0;
-  /** When the mix percentage ({@link #mixTime} / {@link #mixDuration}) is less than the
-   * `drawOrderThreshold`, draw order timelines are applied while this animation is being mixed out. Defaults to 0,
-   * so draw order timelines are not applied while this animation is being mixed out. */
-  drawOrderThreshold = 0;
+  mixAttachmentThreshold = 0;
+  /** When {@link #getAlpha()} is greater than <code>alphaAttachmentThreshold</code>, attachment timelines are applied.
+   * Defaults to 0, so attachment timelines are always applied. */
+  alphaAttachmentThreshold = 0;
+  /** When the mix percentage ({@link #getMixTime()} / {@link #getMixDuration()}) is less than the
+   * <code>mixDrawOrderThreshold</code>, draw order timelines are applied while this animation is being mixed out. Defaults to
+   * 0, so draw order timelines are not applied while this animation is being mixed out. */
+  mixDrawOrderThreshold = 0;
   /** Seconds when this animation starts, both initially and after looping. Defaults to 0.
    *
    * When changing the `animationStart` time, it often makes sense to set {@link #animationLast} to the same
@@ -3997,9 +4109,21 @@ var TrackEntry = class {
    * When using {@link AnimationState#addAnimation()} with a `delay` <= 0, note the
    * {@link #delay} is set using the mix duration from the {@link AnimationStateData}, not a mix duration set
    * afterward. */
-  mixDuration = 0;
+  _mixDuration = 0;
   interruptAlpha = 0;
   totalAlpha = 0;
+  get mixDuration() {
+    return this._mixDuration;
+  }
+  set mixDuration(mixDuration) {
+    this._mixDuration = mixDuration;
+  }
+  setMixDurationWithDelay(mixDuration, delay) {
+    this._mixDuration = mixDuration;
+    if (this.previous != null && delay <= 0)
+      delay += this.previous.getTrackComplete() - mixDuration;
+    this.delay = delay;
+  }
   /** Controls how properties keyed in the animation are mixed with lower tracks. Defaults to {@link MixBlend#replace}, which
    * replaces the values from the lower tracks with the animation values. {@link MixBlend#add} adds the animation values to
    * the values from the lower tracks.
@@ -4062,6 +4186,12 @@ var TrackEntry = class {
         return duration;
     }
     return this.trackTime;
+  }
+  /** Returns true if this track entry has been applied at least once.
+   * <p>
+   * See {@link AnimationState#apply(Skeleton)}. */
+  wasApplied() {
+    return this.nextTrackLast != -1;
   }
 };
 var EventQueue = class {
@@ -4190,7 +4320,7 @@ var HOLD_MIX = 4;
 var SETUP = 1;
 var CURRENT = 2;
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/AnimationStateData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/AnimationStateData.js
 var AnimationStateData = class {
   /** The SkeletonData to look up animations when they are specified by name. */
   skeletonData;
@@ -4234,7 +4364,7 @@ var AnimationStateData = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/BoundingBoxAttachment.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/BoundingBoxAttachment.js
 var BoundingBoxAttachment = class _BoundingBoxAttachment extends VertexAttachment {
   color = new Color(1, 1, 1, 1);
   constructor(name) {
@@ -4248,7 +4378,7 @@ var BoundingBoxAttachment = class _BoundingBoxAttachment extends VertexAttachmen
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/ClippingAttachment.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/ClippingAttachment.js
 var ClippingAttachment = class _ClippingAttachment extends VertexAttachment {
   /** Clipping is performed between the clipping polygon's slot and the end slot. Returns null if clipping is done until the end of
    * the skeleton's rendering. */
@@ -4270,7 +4400,7 @@ var ClippingAttachment = class _ClippingAttachment extends VertexAttachment {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Texture.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Texture.js
 var Texture = class {
   _image;
   constructor(image) {
@@ -4311,7 +4441,7 @@ var TextureRegion = class {
   originalHeight = 0;
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/TextureAtlas.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/TextureAtlas.js
 var TextureAtlas = class {
   pages = new Array();
   regions = new Array();
@@ -4545,7 +4675,7 @@ var TextureAtlasRegion = class extends TextureRegion {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/MeshAttachment.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/MeshAttachment.js
 var MeshAttachment = class _MeshAttachment extends VertexAttachment {
   region = null;
   /** The name of the texture region for this attachment. */
@@ -4588,8 +4718,8 @@ var MeshAttachment = class _MeshAttachment extends VertexAttachment {
     let n = this.uvs.length;
     let u = this.region.u, v = this.region.v, width = 0, height = 0;
     if (this.region instanceof TextureAtlasRegion) {
-      let region = this.region, image = region.page.texture.getImage();
-      let textureWidth = image.width, textureHeight = image.height;
+      let region = this.region, page = region.page;
+      let textureWidth = page.width, textureHeight = page.height;
       switch (region.degrees) {
         case 90:
           u -= (region.originalHeight - region.offsetY - region.height) / textureWidth;
@@ -4698,7 +4828,7 @@ var MeshAttachment = class _MeshAttachment extends VertexAttachment {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/PathAttachment.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/PathAttachment.js
 var PathAttachment = class _PathAttachment extends VertexAttachment {
   /** The lengths along the path in the setup pose from the start of the path to the end of each Bezier curve. */
   lengths = [];
@@ -4725,7 +4855,7 @@ var PathAttachment = class _PathAttachment extends VertexAttachment {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/PointAttachment.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/PointAttachment.js
 var PointAttachment = class _PointAttachment extends VertexAttachment {
   x = 0;
   y = 0;
@@ -4742,10 +4872,10 @@ var PointAttachment = class _PointAttachment extends VertexAttachment {
     return point;
   }
   computeWorldRotation(bone) {
-    let cos = MathUtils.cosDeg(this.rotation), sin = MathUtils.sinDeg(this.rotation);
-    let x = cos * bone.a + sin * bone.b;
-    let y = cos * bone.c + sin * bone.d;
-    return Math.atan2(y, x) * MathUtils.radDeg;
+    const r = this.rotation * MathUtils.degRad, cos = Math.cos(r), sin = Math.sin(r);
+    const x = cos * bone.a + sin * bone.b;
+    const y = cos * bone.c + sin * bone.d;
+    return MathUtils.atan2Deg(y, x);
   }
   copy() {
     let copy = new _PointAttachment(this.name);
@@ -4757,7 +4887,7 @@ var PointAttachment = class _PointAttachment extends VertexAttachment {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/attachments/RegionAttachment.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/attachments/RegionAttachment.js
 var RegionAttachment = class _RegionAttachment extends Attachment {
   /** The local x translation. */
   x = 0;
@@ -4812,7 +4942,7 @@ var RegionAttachment = class _RegionAttachment extends Attachment {
     let localY = -this.height / 2 * this.scaleY + this.region.offsetY * regionScaleY;
     let localX2 = localX + this.region.width * regionScaleX;
     let localY2 = localY + this.region.height * regionScaleY;
-    let radians = this.rotation * Math.PI / 180;
+    let radians = this.rotation * MathUtils.degRad;
     let cos = Math.cos(radians);
     let sin = Math.sin(radians);
     let x = this.x, y = this.y;
@@ -4939,7 +5069,7 @@ var RegionAttachment = class _RegionAttachment extends Attachment {
   static V4 = 31;
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/AtlasAttachmentLoader.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/AtlasAttachmentLoader.js
 var AtlasAttachmentLoader = class {
   atlas;
   constructor(atlas) {
@@ -4993,7 +5123,7 @@ var AtlasAttachmentLoader = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/BoneData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/BoneData.js
 var BoneData = class {
   /** The index of the bone in {@link Skeleton#getBones()}. */
   index = 0;
@@ -5007,7 +5137,7 @@ var BoneData = class {
   x = 0;
   /** The local y translation. */
   y = 0;
-  /** The local rotation. */
+  /** The local rotation in degrees, counter clockwise. */
   rotation = 0;
   /** The local scaleX. */
   scaleX = 1;
@@ -5018,7 +5148,7 @@ var BoneData = class {
   /** The local shearX. */
   shearY = 0;
   /** The transform mode for how parent world transforms affect this bone. */
-  transformMode = TransformMode.Normal;
+  inherit = Inherit.Normal;
   /** When true, {@link Skeleton#updateWorldTransform()} only updates this bone if the {@link Skeleton#skin} contains this
     * bone.
     * @see Skin#bones */
@@ -5026,6 +5156,10 @@ var BoneData = class {
   /** The color of the bone as it was in Spine. Available only when nonessential data was exported. Bones are not usually
    * rendered at runtime. */
   color = new Color();
+  /** The bone icon as it was in Spine, or null if nonessential data was not exported. */
+  icon;
+  /** False if the bone was hidden in Spine and nonessential data was exported. Does not affect runtime rendering. */
+  visible = false;
   constructor(index, name, parent) {
     if (index < 0)
       throw new Error("index must be >= 0.");
@@ -5036,16 +5170,16 @@ var BoneData = class {
     this.parent = parent;
   }
 };
-var TransformMode;
-(function(TransformMode2) {
-  TransformMode2[TransformMode2["Normal"] = 0] = "Normal";
-  TransformMode2[TransformMode2["OnlyTranslation"] = 1] = "OnlyTranslation";
-  TransformMode2[TransformMode2["NoRotationOrReflection"] = 2] = "NoRotationOrReflection";
-  TransformMode2[TransformMode2["NoScale"] = 3] = "NoScale";
-  TransformMode2[TransformMode2["NoScaleOrReflection"] = 4] = "NoScaleOrReflection";
-})(TransformMode || (TransformMode = {}));
+var Inherit;
+(function(Inherit2) {
+  Inherit2[Inherit2["Normal"] = 0] = "Normal";
+  Inherit2[Inherit2["OnlyTranslation"] = 1] = "OnlyTranslation";
+  Inherit2[Inherit2["NoRotationOrReflection"] = 2] = "NoRotationOrReflection";
+  Inherit2[Inherit2["NoScale"] = 3] = "NoScale";
+  Inherit2[Inherit2["NoScaleOrReflection"] = 4] = "NoScaleOrReflection";
+})(Inherit || (Inherit = {}));
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Bone.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Bone.js
 var Bone = class {
   /** The bone's setup pose data. */
   data;
@@ -5095,6 +5229,7 @@ var Bone = class {
   worldY = 0;
   /** The world Y position. If changed, {@link #updateAppliedTransform()} should be called. */
   worldX = 0;
+  inherit = Inherit.Normal;
   sorted = false;
   active = false;
   /** @param parent May be null. */
@@ -5114,7 +5249,7 @@ var Bone = class {
     return this.active;
   }
   /** Computes the world transform using the parent bone and this bone's local applied transform. */
-  update() {
+  update(physics) {
     this.updateWorldTransformWith(this.ax, this.ay, this.arotation, this.ascaleX, this.ascaleY, this.ashearX, this.ashearY);
   }
   /** Computes the world transform using the parent bone and this bone's local transform.
@@ -5139,13 +5274,13 @@ var Bone = class {
     let parent = this.parent;
     if (!parent) {
       let skeleton = this.skeleton;
-      let rotationY = rotation + 90 + shearY;
-      let sx = skeleton.scaleX;
-      let sy = skeleton.scaleY;
-      this.a = MathUtils.cosDeg(rotation + shearX) * scaleX * sx;
-      this.b = MathUtils.cosDeg(rotationY) * scaleY * sx;
-      this.c = MathUtils.sinDeg(rotation + shearX) * scaleX * sy;
-      this.d = MathUtils.sinDeg(rotationY) * scaleY * sy;
+      const sx = skeleton.scaleX, sy = skeleton.scaleY;
+      const rx = (rotation + shearX) * MathUtils.degRad;
+      const ry = (rotation + 90 + shearY) * MathUtils.degRad;
+      this.a = Math.cos(rx) * scaleX * sx;
+      this.b = Math.cos(ry) * scaleY * sx;
+      this.c = Math.sin(rx) * scaleX * sy;
+      this.d = Math.sin(ry) * scaleY * sy;
       this.worldX = x * sx + skeleton.x;
       this.worldY = y * sy + skeleton.y;
       return;
@@ -5153,28 +5288,30 @@ var Bone = class {
     let pa = parent.a, pb = parent.b, pc = parent.c, pd = parent.d;
     this.worldX = pa * x + pb * y + parent.worldX;
     this.worldY = pc * x + pd * y + parent.worldY;
-    switch (this.data.transformMode) {
-      case TransformMode.Normal: {
-        let rotationY = rotation + 90 + shearY;
-        let la = MathUtils.cosDeg(rotation + shearX) * scaleX;
-        let lb = MathUtils.cosDeg(rotationY) * scaleY;
-        let lc = MathUtils.sinDeg(rotation + shearX) * scaleX;
-        let ld = MathUtils.sinDeg(rotationY) * scaleY;
+    switch (this.inherit) {
+      case Inherit.Normal: {
+        const rx = (rotation + shearX) * MathUtils.degRad;
+        const ry = (rotation + 90 + shearY) * MathUtils.degRad;
+        const la = Math.cos(rx) * scaleX;
+        const lb = Math.cos(ry) * scaleY;
+        const lc = Math.sin(rx) * scaleX;
+        const ld = Math.sin(ry) * scaleY;
         this.a = pa * la + pb * lc;
         this.b = pa * lb + pb * ld;
         this.c = pc * la + pd * lc;
         this.d = pc * lb + pd * ld;
         return;
       }
-      case TransformMode.OnlyTranslation: {
-        let rotationY = rotation + 90 + shearY;
-        this.a = MathUtils.cosDeg(rotation + shearX) * scaleX;
-        this.b = MathUtils.cosDeg(rotationY) * scaleY;
-        this.c = MathUtils.sinDeg(rotation + shearX) * scaleX;
-        this.d = MathUtils.sinDeg(rotationY) * scaleY;
+      case Inherit.OnlyTranslation: {
+        const rx = (rotation + shearX) * MathUtils.degRad;
+        const ry = (rotation + 90 + shearY) * MathUtils.degRad;
+        this.a = Math.cos(rx) * scaleX;
+        this.b = Math.cos(ry) * scaleY;
+        this.c = Math.sin(rx) * scaleX;
+        this.d = Math.sin(ry) * scaleY;
         break;
       }
-      case TransformMode.NoRotationOrReflection: {
+      case Inherit.NoRotationOrReflection: {
         let s = pa * pa + pc * pc;
         let prx = 0;
         if (s > 1e-4) {
@@ -5189,22 +5326,22 @@ var Bone = class {
           pc = 0;
           prx = 90 - Math.atan2(pd, pb) * MathUtils.radDeg;
         }
-        let rx = rotation + shearX - prx;
-        let ry = rotation + shearY - prx + 90;
-        let la = MathUtils.cosDeg(rx) * scaleX;
-        let lb = MathUtils.cosDeg(ry) * scaleY;
-        let lc = MathUtils.sinDeg(rx) * scaleX;
-        let ld = MathUtils.sinDeg(ry) * scaleY;
+        const rx = (rotation + shearX - prx) * MathUtils.degRad;
+        const ry = (rotation + shearY - prx + 90) * MathUtils.degRad;
+        const la = Math.cos(rx) * scaleX;
+        const lb = Math.cos(ry) * scaleY;
+        const lc = Math.sin(rx) * scaleX;
+        const ld = Math.sin(ry) * scaleY;
         this.a = pa * la - pb * lc;
         this.b = pa * lb - pb * ld;
         this.c = pc * la + pd * lc;
         this.d = pc * lb + pd * ld;
         break;
       }
-      case TransformMode.NoScale:
-      case TransformMode.NoScaleOrReflection: {
-        let cos = MathUtils.cosDeg(rotation);
-        let sin = MathUtils.sinDeg(rotation);
+      case Inherit.NoScale:
+      case Inherit.NoScaleOrReflection: {
+        rotation *= MathUtils.degRad;
+        const cos = Math.cos(rotation), sin = Math.sin(rotation);
         let za = (pa * cos + pb * sin) / this.skeleton.scaleX;
         let zc = (pc * cos + pd * sin) / this.skeleton.scaleY;
         let s = Math.sqrt(za * za + zc * zc);
@@ -5213,15 +5350,17 @@ var Bone = class {
         za *= s;
         zc *= s;
         s = Math.sqrt(za * za + zc * zc);
-        if (this.data.transformMode == TransformMode.NoScale && pa * pd - pb * pc < 0 != (this.skeleton.scaleX < 0 != this.skeleton.scaleY < 0))
+        if (this.inherit == Inherit.NoScale && pa * pd - pb * pc < 0 != (this.skeleton.scaleX < 0 != this.skeleton.scaleY < 0))
           s = -s;
-        let r = Math.PI / 2 + Math.atan2(zc, za);
-        let zb = Math.cos(r) * s;
-        let zd = Math.sin(r) * s;
-        let la = MathUtils.cosDeg(shearX) * scaleX;
-        let lb = MathUtils.cosDeg(90 + shearY) * scaleY;
-        let lc = MathUtils.sinDeg(shearX) * scaleX;
-        let ld = MathUtils.sinDeg(90 + shearY) * scaleY;
+        rotation = Math.PI / 2 + Math.atan2(zc, za);
+        const zb = Math.cos(rotation) * s;
+        const zd = Math.sin(rotation) * s;
+        shearX *= MathUtils.degRad;
+        shearY = (90 + shearY) * MathUtils.degRad;
+        const la = Math.cos(shearX) * scaleX;
+        const lb = Math.cos(shearY) * scaleY;
+        const lc = Math.sin(shearX) * scaleX;
+        const ld = Math.sin(shearY) * scaleY;
         this.a = za * la + zb * lc;
         this.b = za * lb + zb * ld;
         this.c = zc * la + zd * lc;
@@ -5244,22 +5383,7 @@ var Bone = class {
     this.scaleY = data.scaleY;
     this.shearX = data.shearX;
     this.shearY = data.shearY;
-  }
-  /** The world rotation for the X axis, calculated using {@link #a} and {@link #c}. */
-  getWorldRotationX() {
-    return Math.atan2(this.c, this.a) * MathUtils.radDeg;
-  }
-  /** The world rotation for the Y axis, calculated using {@link #b} and {@link #d}. */
-  getWorldRotationY() {
-    return Math.atan2(this.d, this.b) * MathUtils.radDeg;
-  }
-  /** The magnitude (always positive) of the world scale X, calculated using {@link #a} and {@link #c}. */
-  getWorldScaleX() {
-    return Math.sqrt(this.a * this.a + this.c * this.c);
-  }
-  /** The magnitude (always positive) of the world scale Y, calculated using {@link #b} and {@link #d}. */
-  getWorldScaleY() {
-    return Math.sqrt(this.b * this.b + this.d * this.d);
+    this.inherit = data.inherit;
   }
   /** Computes the applied transform values from the world transform.
    *
@@ -5283,23 +5407,62 @@ var Bone = class {
     }
     let pa = parent.a, pb = parent.b, pc = parent.c, pd = parent.d;
     let pid = 1 / (pa * pd - pb * pc);
+    let ia = pd * pid, ib = pb * pid, ic = pc * pid, id = pa * pid;
     let dx = this.worldX - parent.worldX, dy = this.worldY - parent.worldY;
-    this.ax = dx * pd * pid - dy * pb * pid;
-    this.ay = dy * pa * pid - dx * pc * pid;
-    let ia = pid * pd;
-    let id = pid * pa;
-    let ib = pid * pb;
-    let ic = pid * pc;
-    let ra = ia * this.a - ib * this.c;
-    let rb = ia * this.b - ib * this.d;
-    let rc = id * this.c - ic * this.a;
-    let rd = id * this.d - ic * this.b;
+    this.ax = dx * ia - dy * ib;
+    this.ay = dy * id - dx * ic;
+    let ra, rb, rc, rd;
+    if (this.inherit == Inherit.OnlyTranslation) {
+      ra = this.a;
+      rb = this.b;
+      rc = this.c;
+      rd = this.d;
+    } else {
+      switch (this.inherit) {
+        case Inherit.NoRotationOrReflection: {
+          let s2 = Math.abs(pa * pd - pb * pc) / (pa * pa + pc * pc);
+          let sa = pa / this.skeleton.scaleX;
+          let sc = pc / this.skeleton.scaleY;
+          pb = -sc * s2 * this.skeleton.scaleX;
+          pd = sa * s2 * this.skeleton.scaleY;
+          pid = 1 / (pa * pd - pb * pc);
+          ia = pd * pid;
+          ib = pb * pid;
+          break;
+        }
+        case Inherit.NoScale:
+        case Inherit.NoScaleOrReflection:
+          let cos = MathUtils.cosDeg(this.rotation), sin = MathUtils.sinDeg(this.rotation);
+          pa = (pa * cos + pb * sin) / this.skeleton.scaleX;
+          pc = (pc * cos + pd * sin) / this.skeleton.scaleY;
+          let s = Math.sqrt(pa * pa + pc * pc);
+          if (s > 1e-5)
+            s = 1 / s;
+          pa *= s;
+          pc *= s;
+          s = Math.sqrt(pa * pa + pc * pc);
+          if (this.inherit == Inherit.NoScale && pid < 0 != (this.skeleton.scaleX < 0 != this.skeleton.scaleY < 0))
+            s = -s;
+          let r = MathUtils.PI / 2 + Math.atan2(pc, pa);
+          pb = Math.cos(r) * s;
+          pd = Math.sin(r) * s;
+          pid = 1 / (pa * pd - pb * pc);
+          ia = pd * pid;
+          ib = pb * pid;
+          ic = pc * pid;
+          id = pa * pid;
+      }
+      ra = ia * this.a - ib * this.c;
+      rb = ia * this.b - ib * this.d;
+      rc = id * this.c - ic * this.a;
+      rd = id * this.d - ic * this.b;
+    }
     this.ashearX = 0;
     this.ascaleX = Math.sqrt(ra * ra + rc * rc);
     if (this.ascaleX > 1e-4) {
       let det = ra * rd - rb * rc;
       this.ascaleY = det / this.ascaleX;
-      this.ashearY = Math.atan2(ra * rb + rc * rd, det) * MathUtils.radDeg;
+      this.ashearY = -Math.atan2(ra * rb + rc * rd, det) * MathUtils.radDeg;
       this.arotation = Math.atan2(rc, ra) * MathUtils.radDeg;
     } else {
       this.ascaleX = 0;
@@ -5307,6 +5470,22 @@ var Bone = class {
       this.ashearY = 0;
       this.arotation = 90 - Math.atan2(rd, rb) * MathUtils.radDeg;
     }
+  }
+  /** The world rotation for the X axis, calculated using {@link #a} and {@link #c}. */
+  getWorldRotationX() {
+    return Math.atan2(this.c, this.a) * MathUtils.radDeg;
+  }
+  /** The world rotation for the Y axis, calculated using {@link #b} and {@link #d}. */
+  getWorldRotationY() {
+    return Math.atan2(this.d, this.b) * MathUtils.radDeg;
+  }
+  /** The magnitude (always positive) of the world scale X, calculated using {@link #a} and {@link #c}. */
+  getWorldScaleX() {
+    return Math.sqrt(this.a * this.a + this.c * this.c);
+  }
+  /** The magnitude (always positive) of the world scale Y, calculated using {@link #b} and {@link #d}. */
+  getWorldScaleY() {
+    return Math.sqrt(this.b * this.b + this.d * this.d);
   }
   /** Transforms a point from world coordinates to the bone's local coordinates. */
   worldToLocal(world) {
@@ -5323,6 +5502,18 @@ var Bone = class {
     local.y = x * this.c + y * this.d + this.worldY;
     return local;
   }
+  /** Transforms a point from world coordinates to the parent bone's local coordinates. */
+  worldToParent(world) {
+    if (world == null)
+      throw new Error("world cannot be null.");
+    return this.parent == null ? world : this.parent.worldToLocal(world);
+  }
+  /** Transforms a point from the parent bone's coordinates to world coordinates. */
+  parentToWorld(world) {
+    if (world == null)
+      throw new Error("world cannot be null.");
+    return this.parent == null ? world : this.parent.localToWorld(world);
+  }
   /** Transforms a world rotation to a local rotation. */
   worldToLocalRotation(worldRotation) {
     let sin = MathUtils.sinDeg(worldRotation), cos = MathUtils.cosDeg(worldRotation);
@@ -5336,19 +5527,20 @@ var Bone = class {
   }
   /** Rotates the world transform the specified amount.
    * <p>
-   * After changes are made to the world transform, {@link #updateAppliedTransform()} should be called and {@link #update()} will
-   * need to be called on any child bones, recursively. */
+   * After changes are made to the world transform, {@link #updateAppliedTransform()} should be called and
+   * {@link #update(Physics)} will need to be called on any child bones, recursively. */
   rotateWorld(degrees) {
-    let a = this.a, b = this.b, c = this.c, d = this.d;
-    let cos = MathUtils.cosDeg(degrees), sin = MathUtils.sinDeg(degrees);
-    this.a = cos * a - sin * c;
-    this.b = cos * b - sin * d;
-    this.c = sin * a + cos * c;
-    this.d = sin * b + cos * d;
+    degrees *= MathUtils.degRad;
+    const sin = Math.sin(degrees), cos = Math.cos(degrees);
+    const ra = this.a, rb = this.b;
+    this.a = cos * ra - sin * this.c;
+    this.b = cos * rb - sin * this.d;
+    this.c = sin * ra + cos * this.c;
+    this.d = sin * rb + cos * this.d;
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/ConstraintData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/ConstraintData.js
 var ConstraintData = class {
   name;
   order;
@@ -5360,7 +5552,7 @@ var ConstraintData = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Event.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Event.js
 var Event = class {
   data;
   intValue = 0;
@@ -5377,7 +5569,7 @@ var Event = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/EventData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/EventData.js
 var EventData = class {
   name;
   intValue = 0;
@@ -5391,7 +5583,7 @@ var EventData = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/IkConstraint.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/IkConstraint.js
 var IkConstraint = class {
   /** The IK constraint's setup pose data. */
   data;
@@ -5417,11 +5609,6 @@ var IkConstraint = class {
     if (!skeleton)
       throw new Error("skeleton cannot be null.");
     this.data = data;
-    this.mix = data.mix;
-    this.softness = data.softness;
-    this.bendDirection = data.bendDirection;
-    this.compress = data.compress;
-    this.stretch = data.stretch;
     this.bones = new Array();
     for (let i = 0; i < data.bones.length; i++) {
       let bone = skeleton.findBone(data.bones[i].name);
@@ -5433,11 +5620,24 @@ var IkConstraint = class {
     if (!target)
       throw new Error(`Couldn't find bone ${data.target.name}`);
     this.target = target;
+    this.mix = data.mix;
+    this.softness = data.softness;
+    this.bendDirection = data.bendDirection;
+    this.compress = data.compress;
+    this.stretch = data.stretch;
   }
   isActive() {
     return this.active;
   }
-  update() {
+  setToSetupPose() {
+    const data = this.data;
+    this.mix = data.mix;
+    this.softness = data.softness;
+    this.bendDirection = data.bendDirection;
+    this.compress = data.compress;
+    this.stretch = data.stretch;
+  }
+  update(physics) {
     if (this.mix == 0)
       return;
     let target = this.target;
@@ -5458,12 +5658,12 @@ var IkConstraint = class {
       throw new Error("IK bone must have parent.");
     let pa = p.a, pb = p.b, pc = p.c, pd = p.d;
     let rotationIK = -bone.ashearX - bone.arotation, tx = 0, ty = 0;
-    switch (bone.data.transformMode) {
-      case TransformMode.OnlyTranslation:
+    switch (bone.inherit) {
+      case Inherit.OnlyTranslation:
         tx = (targetX - bone.worldX) * MathUtils.signum(bone.skeleton.scaleX);
         ty = (targetY - bone.worldY) * MathUtils.signum(bone.skeleton.scaleY);
         break;
-      case TransformMode.NoRotationOrReflection:
+      case Inherit.NoRotationOrReflection:
         let s = Math.abs(pa * pd - pb * pc) / Math.max(1e-4, pa * pa + pc * pc);
         let sa = pa / bone.skeleton.scaleX;
         let sc = pc / bone.skeleton.scaleY;
@@ -5491,18 +5691,21 @@ var IkConstraint = class {
       rotationIK += 360;
     let sx = bone.ascaleX, sy = bone.ascaleY;
     if (compress || stretch) {
-      switch (bone.data.transformMode) {
-        case TransformMode.NoScale:
-        case TransformMode.NoScaleOrReflection:
+      switch (bone.inherit) {
+        case Inherit.NoScale:
+        case Inherit.NoScaleOrReflection:
           tx = targetX - bone.worldX;
           ty = targetY - bone.worldY;
       }
-      let b = bone.data.length * sx, dd = Math.sqrt(tx * tx + ty * ty);
-      if (compress && dd < b || stretch && dd > b && b > 1e-4) {
-        let s = (dd / b - 1) * alpha + 1;
-        sx *= s;
-        if (uniform)
-          sy *= s;
+      const b = bone.data.length * sx;
+      if (b > 1e-4) {
+        const dd = tx * tx + ty * ty;
+        if (compress && dd < b * b || stretch && dd > b * b) {
+          const s = (Math.sqrt(dd) / b - 1) * alpha + 1;
+          sx *= s;
+          if (uniform)
+            sy *= s;
+        }
       }
     }
     bone.updateWorldTransformWith(bone.ax, bone.ay, bone.arotation + rotationIK * alpha, sx, sy, bone.ashearX, bone.ashearY);
@@ -5510,6 +5713,8 @@ var IkConstraint = class {
   /** Applies 2 bone IK. The target is specified in the world coordinate system.
    * @param child A direct descendant of the parent bone. */
   apply2(parent, child, targetX, targetY, bendDir, stretch, uniform, softness, alpha) {
+    if (parent.inherit != Inherit.Normal || child.inherit != Inherit.Normal)
+      return;
     let px = parent.ax, py = parent.ay, psx = parent.ascaleX, psy = parent.ascaleY, sx = psx, sy = psy, csx = child.ascaleX;
     let os1 = 0, os2 = 0, s2 = 0;
     if (psx < 0) {
@@ -5659,7 +5864,7 @@ var IkConstraint = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/IkConstraintData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/IkConstraintData.js
 var IkConstraintData = class extends ConstraintData {
   /** The bones that are constrained by this IK constraint. */
   bones = new Array();
@@ -5675,7 +5880,7 @@ var IkConstraintData = class extends ConstraintData {
       return this._target;
   }
   /** Controls the bend direction of the IK bones, either 1 or -1. */
-  bendDirection = 1;
+  bendDirection = 0;
   /** When true and only a single bone is being constrained, if the target is too close, the bone is scaled to reach it. */
   compress = false;
   /** When true, if the target is out of range, the parent bone is scaled to reach it. If more than one bone is being constrained
@@ -5685,7 +5890,7 @@ var IkConstraintData = class extends ConstraintData {
    * is scaled on both the X and Y axes. */
   uniform = false;
   /** A percentage (0-1) that controls the mix between the constrained and unconstrained rotations. */
-  mix = 1;
+  mix = 0;
   /** For two bone IK, the distance from the maximum reach of the bones that rotation will slow. */
   softness = 0;
   constructor(name) {
@@ -5693,7 +5898,7 @@ var IkConstraintData = class extends ConstraintData {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/PathConstraintData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/PathConstraintData.js
 var PathConstraintData = class extends ConstraintData {
   /** The bones that will be modified by this path constraint. */
   bones = new Array();
@@ -5746,7 +5951,7 @@ var RotateMode;
   RotateMode2[RotateMode2["ChainScale"] = 2] = "ChainScale";
 })(RotateMode || (RotateMode = {}));
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/PathConstraint.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/PathConstraint.js
 var PathConstraint = class _PathConstraint {
   static NONE = -1;
   static BEFORE = -2;
@@ -5798,7 +6003,15 @@ var PathConstraint = class _PathConstraint {
   isActive() {
     return this.active;
   }
-  update() {
+  setToSetupPose() {
+    const data = this.data;
+    this.position = data.position;
+    this.spacing = data.spacing;
+    this.mixRotate = data.mixRotate;
+    this.mixX = data.mixX;
+    this.mixY = data.mixY;
+  }
+  update(physics) {
     let attachment = this.target.getAttachment();
     if (!(attachment instanceof PathAttachment))
       return;
@@ -5817,12 +6030,8 @@ var PathConstraint = class _PathConstraint {
           for (let i = 0, n = spacesCount - 1; i < n; i++) {
             let bone = bones[i];
             let setupLength = bone.data.length;
-            if (setupLength < _PathConstraint.epsilon)
-              lengths[i] = 0;
-            else {
-              let x = setupLength * bone.a, y = setupLength * bone.c;
-              lengths[i] = Math.sqrt(x * x + y * y);
-            }
+            let x = setupLength * bone.a, y = setupLength * bone.c;
+            lengths[i] = Math.sqrt(x * x + y * y);
           }
         }
         Utils.arrayFill(spaces, 1, spacesCount, spacing);
@@ -6179,7 +6388,268 @@ var PathConstraint = class _PathConstraint {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Slot.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/PhysicsConstraint.js
+var PhysicsConstraint = class {
+  data;
+  _bone = null;
+  /** The bone constrained by this physics constraint. */
+  set bone(bone) {
+    this._bone = bone;
+  }
+  get bone() {
+    if (!this._bone)
+      throw new Error("Bone not set.");
+    else
+      return this._bone;
+  }
+  inertia = 0;
+  strength = 0;
+  damping = 0;
+  massInverse = 0;
+  wind = 0;
+  gravity = 0;
+  mix = 0;
+  _reset = true;
+  ux = 0;
+  uy = 0;
+  cx = 0;
+  cy = 0;
+  tx = 0;
+  ty = 0;
+  xOffset = 0;
+  xVelocity = 0;
+  yOffset = 0;
+  yVelocity = 0;
+  rotateOffset = 0;
+  rotateVelocity = 0;
+  scaleOffset = 0;
+  scaleVelocity = 0;
+  active = false;
+  skeleton;
+  remaining = 0;
+  lastTime = 0;
+  constructor(data, skeleton) {
+    this.data = data;
+    this.skeleton = skeleton;
+    this.bone = skeleton.bones[data.bone.index];
+    this.inertia = data.inertia;
+    this.strength = data.strength;
+    this.damping = data.damping;
+    this.massInverse = data.massInverse;
+    this.wind = data.wind;
+    this.gravity = data.gravity;
+    this.mix = data.mix;
+  }
+  reset() {
+    this.remaining = 0;
+    this.lastTime = this.skeleton.time;
+    this._reset = true;
+    this.xOffset = 0;
+    this.xVelocity = 0;
+    this.yOffset = 0;
+    this.yVelocity = 0;
+    this.rotateOffset = 0;
+    this.rotateVelocity = 0;
+    this.scaleOffset = 0;
+    this.scaleVelocity = 0;
+  }
+  setToSetupPose() {
+    const data = this.data;
+    this.inertia = data.inertia;
+    this.strength = data.strength;
+    this.damping = data.damping;
+    this.massInverse = data.massInverse;
+    this.wind = data.wind;
+    this.gravity = data.gravity;
+    this.mix = data.mix;
+  }
+  isActive() {
+    return this.active;
+  }
+  /** Applies the constraint to the constrained bones. */
+  update(physics) {
+    const mix = this.mix;
+    if (mix == 0)
+      return;
+    const x = this.data.x > 0, y = this.data.y > 0, rotateOrShearX = this.data.rotate > 0 || this.data.shearX > 0, scaleX = this.data.scaleX > 0;
+    const bone = this.bone;
+    const l = bone.data.length;
+    switch (physics) {
+      case Physics.none:
+        return;
+      case Physics.reset:
+        this.reset();
+      // Fall through.
+      case Physics.update:
+        const delta = Math.max(this.skeleton.time - this.lastTime, 0);
+        this.remaining += delta;
+        this.lastTime = this.skeleton.time;
+        const bx = bone.worldX, by = bone.worldY;
+        if (this._reset) {
+          this._reset = false;
+          this.ux = bx;
+          this.uy = by;
+        } else {
+          let a = this.remaining, i = this.inertia, q = this.data.limit * delta, t = this.data.step, f = this.skeleton.data.referenceScale, d = -1;
+          if (x || y) {
+            if (x) {
+              const u = (this.ux - bx) * i;
+              this.xOffset += u > q ? q : u < -q ? -q : u;
+              this.ux = bx;
+            }
+            if (y) {
+              const u = (this.uy - by) * i;
+              this.yOffset += u > q ? q : u < -q ? -q : u;
+              this.uy = by;
+            }
+            if (a >= t) {
+              d = Math.pow(this.damping, 60 * t);
+              const m = this.massInverse * t, e = this.strength, w = this.wind * f, g = (Skeleton.yDown ? -this.gravity : this.gravity) * f;
+              do {
+                if (x) {
+                  this.xVelocity += (w - this.xOffset * e) * m;
+                  this.xOffset += this.xVelocity * t;
+                  this.xVelocity *= d;
+                }
+                if (y) {
+                  this.yVelocity -= (g + this.yOffset * e) * m;
+                  this.yOffset += this.yVelocity * t;
+                  this.yVelocity *= d;
+                }
+                a -= t;
+              } while (a >= t);
+            }
+            if (x)
+              bone.worldX += this.xOffset * mix * this.data.x;
+            if (y)
+              bone.worldY += this.yOffset * mix * this.data.y;
+          }
+          if (rotateOrShearX || scaleX) {
+            let ca = Math.atan2(bone.c, bone.a), c = 0, s = 0, mr = 0;
+            let dx = this.cx - bone.worldX, dy = this.cy - bone.worldY;
+            if (dx > q)
+              dx = q;
+            else if (dx < -q)
+              dx = -q;
+            if (dy > q)
+              dy = q;
+            else if (dy < -q)
+              dy = -q;
+            if (rotateOrShearX) {
+              mr = (this.data.rotate + this.data.shearX) * mix;
+              let r = Math.atan2(dy + this.ty, dx + this.tx) - ca - this.rotateOffset * mr;
+              this.rotateOffset += (r - Math.ceil(r * MathUtils.invPI2 - 0.5) * MathUtils.PI2) * i;
+              r = this.rotateOffset * mr + ca;
+              c = Math.cos(r);
+              s = Math.sin(r);
+              if (scaleX) {
+                r = l * bone.getWorldScaleX();
+                if (r > 0)
+                  this.scaleOffset += (dx * c + dy * s) * i / r;
+              }
+            } else {
+              c = Math.cos(ca);
+              s = Math.sin(ca);
+              const r = l * bone.getWorldScaleX();
+              if (r > 0)
+                this.scaleOffset += (dx * c + dy * s) * i / r;
+            }
+            a = this.remaining;
+            if (a >= t) {
+              if (d == -1)
+                d = Math.pow(this.damping, 60 * t);
+              const m = this.massInverse * t, e = this.strength, w = this.wind, g = Skeleton.yDown ? -this.gravity : this.gravity, h = l / f;
+              while (true) {
+                a -= t;
+                if (scaleX) {
+                  this.scaleVelocity += (w * c - g * s - this.scaleOffset * e) * m;
+                  this.scaleOffset += this.scaleVelocity * t;
+                  this.scaleVelocity *= d;
+                }
+                if (rotateOrShearX) {
+                  this.rotateVelocity -= ((w * s + g * c) * h + this.rotateOffset * e) * m;
+                  this.rotateOffset += this.rotateVelocity * t;
+                  this.rotateVelocity *= d;
+                  if (a < t)
+                    break;
+                  const r = this.rotateOffset * mr + ca;
+                  c = Math.cos(r);
+                  s = Math.sin(r);
+                } else if (a < t)
+                  break;
+              }
+            }
+          }
+          this.remaining = a;
+        }
+        this.cx = bone.worldX;
+        this.cy = bone.worldY;
+        break;
+      case Physics.pose:
+        if (x)
+          bone.worldX += this.xOffset * mix * this.data.x;
+        if (y)
+          bone.worldY += this.yOffset * mix * this.data.y;
+    }
+    if (rotateOrShearX) {
+      let o = this.rotateOffset * mix, s = 0, c = 0, a = 0;
+      if (this.data.shearX > 0) {
+        let r = 0;
+        if (this.data.rotate > 0) {
+          r = o * this.data.rotate;
+          s = Math.sin(r);
+          c = Math.cos(r);
+          a = bone.b;
+          bone.b = c * a - s * bone.d;
+          bone.d = s * a + c * bone.d;
+        }
+        r += o * this.data.shearX;
+        s = Math.sin(r);
+        c = Math.cos(r);
+        a = bone.a;
+        bone.a = c * a - s * bone.c;
+        bone.c = s * a + c * bone.c;
+      } else {
+        o *= this.data.rotate;
+        s = Math.sin(o);
+        c = Math.cos(o);
+        a = bone.a;
+        bone.a = c * a - s * bone.c;
+        bone.c = s * a + c * bone.c;
+        a = bone.b;
+        bone.b = c * a - s * bone.d;
+        bone.d = s * a + c * bone.d;
+      }
+    }
+    if (scaleX) {
+      const s = 1 + this.scaleOffset * mix * this.data.scaleX;
+      bone.a *= s;
+      bone.c *= s;
+    }
+    if (physics != Physics.pose) {
+      this.tx = l * bone.a;
+      this.ty = l * bone.c;
+    }
+    bone.updateAppliedTransform();
+  }
+  /** Translates the physics constraint so next {@link #update(Physics)} forces are applied as if the bone moved an additional
+   * amount in world space. */
+  translate(x, y) {
+    this.ux -= x;
+    this.uy -= y;
+    this.cx -= x;
+    this.cy -= y;
+  }
+  /** Rotates the physics constraint so next {@link #update(Physics)} forces are applied as if the bone rotated around the
+   * specified point in world space. */
+  rotate(x, y, degrees) {
+    const r = degrees * MathUtils.degRad, cos = Math.cos(r), sin = Math.sin(r);
+    const dx = this.cx - x, dy = this.cy - y;
+    this.translate(dx * cos - dy * sin - dx, dx * sin + dy * cos - dy);
+  }
+};
+
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Slot.js
 var Slot = class {
   /** The slot's setup pose data. */
   data;
@@ -6246,7 +6716,7 @@ var Slot = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/TransformConstraint.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/TransformConstraint.js
 var TransformConstraint = class {
   /** The transform constraint's setup pose data. */
   data;
@@ -6268,12 +6738,6 @@ var TransformConstraint = class {
     if (!skeleton)
       throw new Error("skeleton cannot be null.");
     this.data = data;
-    this.mixRotate = data.mixRotate;
-    this.mixX = data.mixX;
-    this.mixY = data.mixY;
-    this.mixScaleX = data.mixScaleX;
-    this.mixScaleY = data.mixScaleY;
-    this.mixShearY = data.mixShearY;
     this.bones = new Array();
     for (let i = 0; i < data.bones.length; i++) {
       let bone = skeleton.findBone(data.bones[i].name);
@@ -6285,11 +6749,26 @@ var TransformConstraint = class {
     if (!target)
       throw new Error(`Couldn't find target bone ${data.target.name}.`);
     this.target = target;
+    this.mixRotate = data.mixRotate;
+    this.mixX = data.mixX;
+    this.mixY = data.mixY;
+    this.mixScaleX = data.mixScaleX;
+    this.mixScaleY = data.mixScaleY;
+    this.mixShearY = data.mixShearY;
   }
   isActive() {
     return this.active;
   }
-  update() {
+  setToSetupPose() {
+    const data = this.data;
+    this.mixRotate = data.mixRotate;
+    this.mixX = data.mixX;
+    this.mixY = data.mixY;
+    this.mixScaleX = data.mixScaleX;
+    this.mixScaleY = data.mixScaleY;
+    this.mixShearY = data.mixShearY;
+  }
+  update(physics) {
     if (this.mixRotate == 0 && this.mixX == 0 && this.mixY == 0 && this.mixScaleX == 0 && this.mixScaleY == 0 && this.mixShearY == 0)
       return;
     if (this.data.local) {
@@ -6427,11 +6906,8 @@ var TransformConstraint = class {
     for (let i = 0, n = bones.length; i < n; i++) {
       let bone = bones[i];
       let rotation = bone.arotation;
-      if (mixRotate != 0) {
-        let r = target.arotation - rotation + this.data.offsetRotation;
-        r -= (16384 - (16384.499999999996 - r / 360 | 0)) * 360;
-        rotation += r * mixRotate;
-      }
+      if (mixRotate != 0)
+        rotation += (target.arotation - rotation + this.data.offsetRotation) * mixRotate;
       let x = bone.ax, y = bone.ay;
       x += (target.ax - x + this.data.offsetX) * mixX;
       y += (target.ay - y + this.data.offsetY) * mixY;
@@ -6441,11 +6917,8 @@ var TransformConstraint = class {
       if (mixScaleY != 0 && scaleY != 0)
         scaleY = (scaleY + (target.ascaleY - scaleY + this.data.offsetScaleY) * mixScaleY) / scaleY;
       let shearY = bone.ashearY;
-      if (mixShearY != 0) {
-        let r = target.ashearY - shearY + this.data.offsetShearY;
-        r -= (16384 - (16384.499999999996 - r / 360 | 0)) * 360;
-        shearY += r * mixShearY;
-      }
+      if (mixShearY != 0)
+        shearY += (target.ashearY - shearY + this.data.offsetShearY) * mixShearY;
       bone.updateWorldTransformWith(x, y, rotation, scaleX, scaleY, bone.ashearX, shearY);
     }
   }
@@ -6466,14 +6939,15 @@ var TransformConstraint = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Skeleton.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Skeleton.js
 var Skeleton = class _Skeleton {
+  static quadTriangles = [0, 1, 2, 2, 3, 0];
   static yDown = false;
   /** The skeleton's setup pose data. */
   data;
   /** The skeleton's bones, sorted parent first. The root bone is always the first bone. */
   bones;
-  /** The skeleton's slots. */
+  /** The skeleton's slots in the setup pose draw order. */
   slots;
   /** The skeleton's slots in the order they should be drawn. The returned array may be modified to change the draw order. */
   drawOrder;
@@ -6483,6 +6957,8 @@ var Skeleton = class _Skeleton {
   transformConstraints;
   /** The skeleton's path constraints. */
   pathConstraints;
+  /** The skeleton's physics constraints. */
+  physicsConstraints;
   /** The list of bones and constraints, sorted in the order they should be updated, as computed by {@link #updateCache()}. */
   _updateCache = new Array();
   /** The skeleton's current skin. May be null. */
@@ -6505,6 +6981,10 @@ var Skeleton = class _Skeleton {
   x = 0;
   /** Sets the skeleton Y position, which is added to the root bone worldY position. */
   y = 0;
+  /** Returns the skeleton's time. This is used for time-based manipulations, such as {@link PhysicsConstraint}.
+   * <p>
+   * See {@link #update(float)}. */
+  time = 0;
   constructor(data) {
     if (!data)
       throw new Error("data cannot be null.");
@@ -6546,6 +7026,11 @@ var Skeleton = class _Skeleton {
       let pathConstraintData = data.pathConstraints[i];
       this.pathConstraints.push(new PathConstraint(pathConstraintData, this));
     }
+    this.physicsConstraints = new Array();
+    for (let i = 0; i < data.physicsConstraints.length; i++) {
+      let physicsConstraintData = data.physicsConstraints[i];
+      this.physicsConstraints.push(new PhysicsConstraint(physicsConstraintData, this));
+    }
     this.color = new Color(1, 1, 1, 1);
     this.updateCache();
   }
@@ -6574,8 +7059,9 @@ var Skeleton = class _Skeleton {
     let ikConstraints = this.ikConstraints;
     let transformConstraints = this.transformConstraints;
     let pathConstraints = this.pathConstraints;
-    let ikCount = ikConstraints.length, transformCount = transformConstraints.length, pathCount = pathConstraints.length;
-    let constraintCount = ikCount + transformCount + pathCount;
+    let physicsConstraints = this.physicsConstraints;
+    let ikCount = ikConstraints.length, transformCount = transformConstraints.length, pathCount = pathConstraints.length, physicsCount = this.physicsConstraints.length;
+    let constraintCount = ikCount + transformCount + pathCount + physicsCount;
     outer: for (let i = 0; i < constraintCount; i++) {
       for (let ii = 0; ii < ikCount; ii++) {
         let constraint = ikConstraints[ii];
@@ -6595,6 +7081,13 @@ var Skeleton = class _Skeleton {
         let constraint = pathConstraints[ii];
         if (constraint.data.order == i) {
           this.sortPathConstraint(constraint);
+          continue outer;
+        }
+      }
+      for (let ii = 0; ii < physicsCount; ii++) {
+        const constraint = physicsConstraints[ii];
+        if (constraint.data.order == i) {
+          this.sortPhysicsConstraint(constraint);
           continue outer;
         }
       }
@@ -6696,6 +7189,16 @@ var Skeleton = class _Skeleton {
       }
     }
   }
+  sortPhysicsConstraint(constraint) {
+    const bone = constraint.bone;
+    constraint.active = bone.active && (!constraint.data.skinRequired || this.skin != null && Utils.contains(this.skin.constraints, constraint.data, true));
+    if (!constraint.active)
+      return;
+    this.sortBone(bone);
+    this._updateCache.push(constraint);
+    this.sortReset(bone.children);
+    bone.sorted = true;
+  }
   sortBone(bone) {
     if (!bone)
       return;
@@ -6721,7 +7224,9 @@ var Skeleton = class _Skeleton {
    *
    * See [World transforms](http://esotericsoftware.com/spine-runtime-skeletons#World-transforms) in the Spine
    * Runtimes Guide. */
-  updateWorldTransform() {
+  updateWorldTransform(physics) {
+    if (physics === void 0 || physics === null)
+      throw new Error("physics is undefined");
     let bones = this.bones;
     for (let i = 0, n = bones.length; i < n; i++) {
       let bone = bones[i];
@@ -6735,20 +7240,21 @@ var Skeleton = class _Skeleton {
     }
     let updateCache = this._updateCache;
     for (let i = 0, n = updateCache.length; i < n; i++)
-      updateCache[i].update();
+      updateCache[i].update(physics);
   }
-  updateWorldTransformWith(parent) {
+  updateWorldTransformWith(physics, parent) {
     let rootBone = this.getRootBone();
     if (!rootBone)
       throw new Error("Root bone must not be null.");
     let pa = parent.a, pb = parent.b, pc = parent.c, pd = parent.d;
     rootBone.worldX = pa * this.x + pb * this.y + parent.worldX;
     rootBone.worldY = pc * this.x + pd * this.y + parent.worldY;
-    let rotationY = rootBone.rotation + 90 + rootBone.shearY;
-    let la = MathUtils.cosDeg(rootBone.rotation + rootBone.shearX) * rootBone.scaleX;
-    let lb = MathUtils.cosDeg(rotationY) * rootBone.scaleY;
-    let lc = MathUtils.sinDeg(rootBone.rotation + rootBone.shearX) * rootBone.scaleX;
-    let ld = MathUtils.sinDeg(rotationY) * rootBone.scaleY;
+    const rx = (rootBone.rotation + rootBone.shearX) * MathUtils.degRad;
+    const ry = (rootBone.rotation + 90 + rootBone.shearY) * MathUtils.degRad;
+    const la = Math.cos(rx) * rootBone.scaleX;
+    const lb = Math.cos(ry) * rootBone.scaleY;
+    const lc = Math.sin(rx) * rootBone.scaleX;
+    const ld = Math.sin(ry) * rootBone.scaleY;
     rootBone.a = (pa * la + pb * lc) * this.scaleX;
     rootBone.b = (pa * lb + pb * ld) * this.scaleX;
     rootBone.c = (pc * la + pd * lc) * this.scaleY;
@@ -6757,7 +7263,7 @@ var Skeleton = class _Skeleton {
     for (let i = 0, n = updateCache.length; i < n; i++) {
       let updatable = updateCache[i];
       if (updatable != rootBone)
-        updatable.update();
+        updatable.update(physics);
     }
   }
   /** Sets the bones, constraints, and slots to their setup pose values. */
@@ -6767,39 +7273,16 @@ var Skeleton = class _Skeleton {
   }
   /** Sets the bones and constraints to their setup pose values. */
   setBonesToSetupPose() {
-    let bones = this.bones;
-    for (let i = 0, n = bones.length; i < n; i++)
-      bones[i].setToSetupPose();
-    let ikConstraints = this.ikConstraints;
-    for (let i = 0, n = ikConstraints.length; i < n; i++) {
-      let constraint = ikConstraints[i];
-      constraint.mix = constraint.data.mix;
-      constraint.softness = constraint.data.softness;
-      constraint.bendDirection = constraint.data.bendDirection;
-      constraint.compress = constraint.data.compress;
-      constraint.stretch = constraint.data.stretch;
-    }
-    let transformConstraints = this.transformConstraints;
-    for (let i = 0, n = transformConstraints.length; i < n; i++) {
-      let constraint = transformConstraints[i];
-      let data = constraint.data;
-      constraint.mixRotate = data.mixRotate;
-      constraint.mixX = data.mixX;
-      constraint.mixY = data.mixY;
-      constraint.mixScaleX = data.mixScaleX;
-      constraint.mixScaleY = data.mixScaleY;
-      constraint.mixShearY = data.mixShearY;
-    }
-    let pathConstraints = this.pathConstraints;
-    for (let i = 0, n = pathConstraints.length; i < n; i++) {
-      let constraint = pathConstraints[i];
-      let data = constraint.data;
-      constraint.position = data.position;
-      constraint.spacing = data.spacing;
-      constraint.mixRotate = data.mixRotate;
-      constraint.mixX = data.mixX;
-      constraint.mixY = data.mixY;
-    }
+    for (const bone of this.bones)
+      bone.setToSetupPose();
+    for (const constraint of this.ikConstraints)
+      constraint.setToSetupPose();
+    for (const constraint of this.transformConstraints)
+      constraint.setToSetupPose();
+    for (const constraint of this.pathConstraints)
+      constraint.setToSetupPose();
+    for (const constraint of this.physicsConstraints)
+      constraint.setToSetupPose();
   }
   /** Sets the slots and draw order to their setup pose values. */
   setSlotsToSetupPose() {
@@ -6937,13 +7420,7 @@ var Skeleton = class _Skeleton {
   findIkConstraint(constraintName) {
     if (!constraintName)
       throw new Error("constraintName cannot be null.");
-    let ikConstraints = this.ikConstraints;
-    for (let i = 0, n = ikConstraints.length; i < n; i++) {
-      let ikConstraint = ikConstraints[i];
-      if (ikConstraint.data.name == constraintName)
-        return ikConstraint;
-    }
-    return null;
+    return this.ikConstraints.find((constraint) => constraint.data.name == constraintName) ?? null;
   }
   /** Finds a transform constraint by comparing each transform constraint's name. It is more efficient to cache the results of
    * this method than to call it repeatedly.
@@ -6951,13 +7428,7 @@ var Skeleton = class _Skeleton {
   findTransformConstraint(constraintName) {
     if (!constraintName)
       throw new Error("constraintName cannot be null.");
-    let transformConstraints = this.transformConstraints;
-    for (let i = 0, n = transformConstraints.length; i < n; i++) {
-      let constraint = transformConstraints[i];
-      if (constraint.data.name == constraintName)
-        return constraint;
-    }
-    return null;
+    return this.transformConstraints.find((constraint) => constraint.data.name == constraintName) ?? null;
   }
   /** Finds a path constraint by comparing each path constraint's name. It is more efficient to cache the results of this method
    * than to call it repeatedly.
@@ -6965,13 +7436,14 @@ var Skeleton = class _Skeleton {
   findPathConstraint(constraintName) {
     if (!constraintName)
       throw new Error("constraintName cannot be null.");
-    let pathConstraints = this.pathConstraints;
-    for (let i = 0, n = pathConstraints.length; i < n; i++) {
-      let constraint = pathConstraints[i];
-      if (constraint.data.name == constraintName)
-        return constraint;
-    }
-    return null;
+    return this.pathConstraints.find((constraint) => constraint.data.name == constraintName) ?? null;
+  }
+  /** Finds a physics constraint by comparing each physics constraint's name. It is more efficient to cache the results of this
+   * method than to call it repeatedly. */
+  findPhysicsConstraint(constraintName) {
+    if (constraintName == null)
+      throw new Error("constraintName cannot be null.");
+    return this.physicsConstraints.find((constraint) => constraint.data.name == constraintName) ?? null;
   }
   /** Returns the axis aligned bounding box (AABB) of the region and mesh attachments for the current pose as `{ x: number, y: number, width: number, height: number }`.
    * Note that this method will create temporary objects which can add to garbage collection pressure. Use `getBounds()` if garbage collection is a concern. */
@@ -6984,8 +7456,9 @@ var Skeleton = class _Skeleton {
   /** Returns the axis aligned bounding box (AABB) of the region and mesh attachments for the current pose.
    * @param offset An output value, the distance from the skeleton origin to the bottom left corner of the AABB.
    * @param size An output value, the width and height of the AABB.
-   * @param temp Working memory to temporarily store attachments' computed world vertices. */
-  getBounds(offset, size, temp = new Array(2)) {
+   * @param temp Working memory to temporarily store attachments' computed world vertices.
+   * @param clipper {@link SkeletonClipping} to use. If <code>null</code>, no clipping is applied. */
+  getBounds(offset, size, temp = new Array(2), clipper = null) {
     if (!offset)
       throw new Error("offset cannot be null.");
     if (!size)
@@ -6998,18 +7471,29 @@ var Skeleton = class _Skeleton {
         continue;
       let verticesLength = 0;
       let vertices = null;
+      let triangles = null;
       let attachment = slot.getAttachment();
       if (attachment instanceof RegionAttachment) {
         verticesLength = 8;
         vertices = Utils.setArraySize(temp, verticesLength, 0);
         attachment.computeWorldVertices(slot, vertices, 0, 2);
+        triangles = _Skeleton.quadTriangles;
       } else if (attachment instanceof MeshAttachment) {
         let mesh = attachment;
         verticesLength = mesh.worldVerticesLength;
         vertices = Utils.setArraySize(temp, verticesLength, 0);
         mesh.computeWorldVertices(slot, 0, verticesLength, vertices, 0, 2);
+        triangles = mesh.triangles;
+      } else if (attachment instanceof ClippingAttachment && clipper != null) {
+        clipper.clipStart(slot, attachment);
+        continue;
       }
-      if (vertices) {
+      if (vertices && triangles) {
+        if (clipper != null && clipper.isClipping()) {
+          clipper.clipTriangles(vertices, verticesLength, triangles, triangles.length);
+          vertices = clipper.clippedVertices;
+          verticesLength = clipper.clippedVertices.length;
+        }
         for (let ii = 0, nn = vertices.length; ii < nn; ii += 2) {
           let x = vertices[ii], y = vertices[ii + 1];
           minX = Math.min(minX, x);
@@ -7018,20 +7502,86 @@ var Skeleton = class _Skeleton {
           maxY = Math.max(maxY, y);
         }
       }
+      if (clipper != null)
+        clipper.clipEndWithSlot(slot);
     }
+    if (clipper != null)
+      clipper.clipEnd();
     offset.set(minX, minY);
     size.set(maxX - minX, maxY - minY);
   }
+  /** Increments the skeleton's {@link #time}. */
+  update(delta) {
+    this.time += delta;
+  }
+  physicsTranslate(x, y) {
+    const physicsConstraints = this.physicsConstraints;
+    for (let i = 0, n = physicsConstraints.length; i < n; i++)
+      physicsConstraints[i].translate(x, y);
+  }
+  /** Calls {@link PhysicsConstraint#rotate(float, float, float)} for each physics constraint. */
+  physicsRotate(x, y, degrees) {
+    const physicsConstraints = this.physicsConstraints;
+    for (let i = 0, n = physicsConstraints.length; i < n; i++)
+      physicsConstraints[i].rotate(x, y, degrees);
+  }
+};
+var Physics;
+(function(Physics2) {
+  Physics2[Physics2["none"] = 0] = "none";
+  Physics2[Physics2["reset"] = 1] = "reset";
+  Physics2[Physics2["update"] = 2] = "update";
+  Physics2[Physics2["pose"] = 3] = "pose";
+})(Physics || (Physics = {}));
+
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/PhysicsConstraintData.js
+var PhysicsConstraintData = class extends ConstraintData {
+  _bone = null;
+  /** The bone constrained by this physics constraint. */
+  set bone(boneData) {
+    this._bone = boneData;
+  }
+  get bone() {
+    if (!this._bone)
+      throw new Error("BoneData not set.");
+    else
+      return this._bone;
+  }
+  x = 0;
+  y = 0;
+  rotate = 0;
+  scaleX = 0;
+  shearX = 0;
+  limit = 0;
+  step = 0;
+  inertia = 0;
+  strength = 0;
+  damping = 0;
+  massInverse = 0;
+  wind = 0;
+  gravity = 0;
+  /** A percentage (0-1) that controls the mix between the constrained and unconstrained poses. */
+  mix = 0;
+  inertiaGlobal = false;
+  strengthGlobal = false;
+  dampingGlobal = false;
+  massGlobal = false;
+  windGlobal = false;
+  gravityGlobal = false;
+  mixGlobal = false;
+  constructor(name) {
+    super(name, 0, false);
+  }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/SkeletonData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/SkeletonData.js
 var SkeletonData = class {
   /** The skeleton's name, which by default is the name of the skeleton data file, if possible. May be null. */
   name = null;
   /** The skeleton's bones, sorted parent first. The root bone is always the first bone. */
   bones = new Array();
   // Ordered parents first.
-  /** The skeleton's slots. */
+  /** The skeleton's slots in the setup pose draw order. */
   slots = new Array();
   // Setup pose draw order.
   skins = new Array();
@@ -7050,6 +7600,8 @@ var SkeletonData = class {
   transformConstraints = new Array();
   /** The skeleton's path constraints. */
   pathConstraints = new Array();
+  /** The skeleton's physics constraints. */
+  physicsConstraints = new Array();
   /** The X coordinate of the skeleton's axis aligned bounding box in the setup pose. */
   x = 0;
   /** The Y coordinate of the skeleton's axis aligned bounding box in the setup pose. */
@@ -7058,6 +7610,9 @@ var SkeletonData = class {
   width = 0;
   /** The height of the skeleton's axis aligned bounding box in the setup pose. */
   height = 0;
+  /** Baseline scale factor for applying distance-dependent effects on non-scalable properties, such as angle or scale. Default
+   * is 100. */
+  referenceScale = 100;
   /** The Spine version used to export the skeleton data, or null. */
   version = null;
   /** The skeleton data hash. This value will change if any of the skeleton data has changed. May be null. */
@@ -7145,9 +7700,9 @@ var SkeletonData = class {
   findIkConstraint(constraintName) {
     if (!constraintName)
       throw new Error("constraintName cannot be null.");
-    let ikConstraints = this.ikConstraints;
+    const ikConstraints = this.ikConstraints;
     for (let i = 0, n = ikConstraints.length; i < n; i++) {
-      let constraint = ikConstraints[i];
+      const constraint = ikConstraints[i];
       if (constraint.name == constraintName)
         return constraint;
     }
@@ -7159,9 +7714,9 @@ var SkeletonData = class {
   findTransformConstraint(constraintName) {
     if (!constraintName)
       throw new Error("constraintName cannot be null.");
-    let transformConstraints = this.transformConstraints;
+    const transformConstraints = this.transformConstraints;
     for (let i = 0, n = transformConstraints.length; i < n; i++) {
-      let constraint = transformConstraints[i];
+      const constraint = transformConstraints[i];
       if (constraint.name == constraintName)
         return constraint;
     }
@@ -7173,9 +7728,23 @@ var SkeletonData = class {
   findPathConstraint(constraintName) {
     if (!constraintName)
       throw new Error("constraintName cannot be null.");
-    let pathConstraints = this.pathConstraints;
+    const pathConstraints = this.pathConstraints;
     for (let i = 0, n = pathConstraints.length; i < n; i++) {
-      let constraint = pathConstraints[i];
+      const constraint = pathConstraints[i];
+      if (constraint.name == constraintName)
+        return constraint;
+    }
+    return null;
+  }
+  /** Finds a physics constraint by comparing each physics constraint's name. It is more efficient to cache the results of this method
+   * than to call it multiple times.
+   * @return May be null. */
+  findPhysicsConstraint(constraintName) {
+    if (!constraintName)
+      throw new Error("constraintName cannot be null.");
+    const physicsConstraints = this.physicsConstraints;
+    for (let i = 0, n = physicsConstraints.length; i < n; i++) {
+      const constraint = physicsConstraints[i];
       if (constraint.name == constraintName)
         return constraint;
     }
@@ -7183,7 +7752,7 @@ var SkeletonData = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Skin.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Skin.js
 var SkinEntry = class {
   slotIndex;
   name;
@@ -7200,6 +7769,9 @@ var Skin = class {
   attachments = new Array();
   bones = Array();
   constraints = new Array();
+  /** The color of the skin as it was in Spine, or a default color if nonessential data was not exported. */
+  color = new Color(0.99607843, 0.61960787, 0.30980393, 1);
+  // fe9e4fff
   constructor(name) {
     if (!name)
       throw new Error("name cannot be null.");
@@ -7355,7 +7927,7 @@ var Skin = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/SlotData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/SlotData.js
 var SlotData = class {
   /** The index of the slot in {@link Skeleton#getSlots()}. */
   index = 0;
@@ -7373,6 +7945,8 @@ var SlotData = class {
   attachmentName = null;
   /** The blend mode for drawing the slot's attachment. */
   blendMode = BlendMode.Normal;
+  /** False if the slot was hidden in Spine and nonessential data was exported. Does not affect runtime rendering. */
+  visible = true;
   constructor(index, name, boneData) {
     if (index < 0)
       throw new Error("index must be >= 0.");
@@ -7393,7 +7967,7 @@ var BlendMode;
   BlendMode2[BlendMode2["Screen"] = 3] = "Screen";
 })(BlendMode || (BlendMode = {}));
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/TransformConstraintData.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/TransformConstraintData.js
 var TransformConstraintData = class extends ConstraintData {
   /** The bones that will be modified by this transform constraint. */
   bones = new Array();
@@ -7433,7 +8007,7 @@ var TransformConstraintData = class extends ConstraintData {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/SkeletonBinary.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/SkeletonBinary.js
 var SkeletonBinary = class {
   /** Scales bone positions, image sizes, and translations as they are loaded. This allows different size images to be used at
    * runtime than were used in Spine.
@@ -7458,6 +8032,7 @@ var SkeletonBinary = class {
     skeletonData.y = input.readFloat();
     skeletonData.width = input.readFloat();
     skeletonData.height = input.readFloat();
+    skeletonData.referenceScale = input.readFloat() * scale;
     let nonessential = input.readBoolean();
     if (nonessential) {
       skeletonData.fps = input.readFloat();
@@ -7487,10 +8062,13 @@ var SkeletonBinary = class {
       data.shearX = input.readFloat();
       data.shearY = input.readFloat();
       data.length = input.readFloat() * scale;
-      data.transformMode = input.readInt(true);
+      data.inherit = input.readByte();
       data.skinRequired = input.readBoolean();
-      if (nonessential)
+      if (nonessential) {
         Color.rgba8888ToColor(data.color, input.readInt32());
+        data.icon = input.readString() ?? void 0;
+        data.visible = input.readBoolean();
+      }
       skeletonData.bones.push(data);
     }
     n = input.readInt(true);
@@ -7506,6 +8084,8 @@ var SkeletonBinary = class {
         Color.rgb888ToColor(data.darkColor = new Color(), darkColor);
       data.attachmentName = input.readStringRef();
       data.blendMode = input.readInt(true);
+      if (nonessential)
+        data.visible = input.readBoolean();
       skeletonData.slots.push(data);
     }
     n = input.readInt(true);
@@ -7515,17 +8095,20 @@ var SkeletonBinary = class {
         throw new Error("IK constraint data name must not be null.");
       let data = new IkConstraintData(name);
       data.order = input.readInt(true);
-      data.skinRequired = input.readBoolean();
       nn = input.readInt(true);
       for (let ii = 0; ii < nn; ii++)
         data.bones.push(skeletonData.bones[input.readInt(true)]);
       data.target = skeletonData.bones[input.readInt(true)];
-      data.mix = input.readFloat();
-      data.softness = input.readFloat() * scale;
-      data.bendDirection = input.readByte();
-      data.compress = input.readBoolean();
-      data.stretch = input.readBoolean();
-      data.uniform = input.readBoolean();
+      let flags = input.readByte();
+      data.skinRequired = (flags & 1) != 0;
+      data.bendDirection = (flags & 2) != 0 ? 1 : -1;
+      data.compress = (flags & 4) != 0;
+      data.stretch = (flags & 8) != 0;
+      data.uniform = (flags & 16) != 0;
+      if ((flags & 32) != 0)
+        data.mix = (flags & 64) != 0 ? input.readFloat() : 1;
+      if ((flags & 128) != 0)
+        data.softness = input.readFloat() * scale;
       skeletonData.ikConstraints.push(data);
     }
     n = input.readInt(true);
@@ -7535,25 +8118,39 @@ var SkeletonBinary = class {
         throw new Error("Transform constraint data name must not be null.");
       let data = new TransformConstraintData(name);
       data.order = input.readInt(true);
-      data.skinRequired = input.readBoolean();
       nn = input.readInt(true);
       for (let ii = 0; ii < nn; ii++)
         data.bones.push(skeletonData.bones[input.readInt(true)]);
       data.target = skeletonData.bones[input.readInt(true)];
-      data.local = input.readBoolean();
-      data.relative = input.readBoolean();
-      data.offsetRotation = input.readFloat();
-      data.offsetX = input.readFloat() * scale;
-      data.offsetY = input.readFloat() * scale;
-      data.offsetScaleX = input.readFloat();
-      data.offsetScaleY = input.readFloat();
-      data.offsetShearY = input.readFloat();
-      data.mixRotate = input.readFloat();
-      data.mixX = input.readFloat();
-      data.mixY = input.readFloat();
-      data.mixScaleX = input.readFloat();
-      data.mixScaleY = input.readFloat();
-      data.mixShearY = input.readFloat();
+      let flags = input.readByte();
+      data.skinRequired = (flags & 1) != 0;
+      data.local = (flags & 2) != 0;
+      data.relative = (flags & 4) != 0;
+      if ((flags & 8) != 0)
+        data.offsetRotation = input.readFloat();
+      if ((flags & 16) != 0)
+        data.offsetX = input.readFloat() * scale;
+      if ((flags & 32) != 0)
+        data.offsetY = input.readFloat() * scale;
+      if ((flags & 64) != 0)
+        data.offsetScaleX = input.readFloat();
+      if ((flags & 128) != 0)
+        data.offsetScaleY = input.readFloat();
+      flags = input.readByte();
+      if ((flags & 1) != 0)
+        data.offsetShearY = input.readFloat();
+      if ((flags & 2) != 0)
+        data.mixRotate = input.readFloat();
+      if ((flags & 4) != 0)
+        data.mixX = input.readFloat();
+      if ((flags & 8) != 0)
+        data.mixY = input.readFloat();
+      if ((flags & 16) != 0)
+        data.mixScaleX = input.readFloat();
+      if ((flags & 32) != 0)
+        data.mixScaleY = input.readFloat();
+      if ((flags & 64) != 0)
+        data.mixShearY = input.readFloat();
       skeletonData.transformConstraints.push(data);
     }
     n = input.readInt(true);
@@ -7568,10 +8165,12 @@ var SkeletonBinary = class {
       for (let ii = 0; ii < nn; ii++)
         data.bones.push(skeletonData.bones[input.readInt(true)]);
       data.target = skeletonData.slots[input.readInt(true)];
-      data.positionMode = input.readInt(true);
-      data.spacingMode = input.readInt(true);
-      data.rotateMode = input.readInt(true);
-      data.offsetRotation = input.readFloat();
+      const flags = input.readByte();
+      data.positionMode = flags & 1;
+      data.spacingMode = flags >> 1 & 3;
+      data.rotateMode = flags >> 3 & 3;
+      if ((flags & 128) != 0)
+        data.offsetRotation = input.readFloat();
       data.position = input.readFloat();
       if (data.positionMode == PositionMode.Fixed)
         data.position *= scale;
@@ -7582,6 +8181,52 @@ var SkeletonBinary = class {
       data.mixX = input.readFloat();
       data.mixY = input.readFloat();
       skeletonData.pathConstraints.push(data);
+    }
+    n = input.readInt(true);
+    for (let i = 0, nn; i < n; i++) {
+      const name = input.readString();
+      if (!name)
+        throw new Error("Physics constraint data name must not be null.");
+      const data = new PhysicsConstraintData(name);
+      data.order = input.readInt(true);
+      data.bone = skeletonData.bones[input.readInt(true)];
+      let flags = input.readByte();
+      data.skinRequired = (flags & 1) != 0;
+      if ((flags & 2) != 0)
+        data.x = input.readFloat();
+      if ((flags & 4) != 0)
+        data.y = input.readFloat();
+      if ((flags & 8) != 0)
+        data.rotate = input.readFloat();
+      if ((flags & 16) != 0)
+        data.scaleX = input.readFloat();
+      if ((flags & 32) != 0)
+        data.shearX = input.readFloat();
+      data.limit = ((flags & 64) != 0 ? input.readFloat() : 5e3) * scale;
+      data.step = 1 / input.readUnsignedByte();
+      data.inertia = input.readFloat();
+      data.strength = input.readFloat();
+      data.damping = input.readFloat();
+      data.massInverse = (flags & 128) != 0 ? input.readFloat() : 1;
+      data.wind = input.readFloat();
+      data.gravity = input.readFloat();
+      flags = input.readByte();
+      if ((flags & 1) != 0)
+        data.inertiaGlobal = true;
+      if ((flags & 2) != 0)
+        data.strengthGlobal = true;
+      if ((flags & 4) != 0)
+        data.dampingGlobal = true;
+      if ((flags & 8) != 0)
+        data.massGlobal = true;
+      if ((flags & 16) != 0)
+        data.windGlobal = true;
+      if ((flags & 32) != 0)
+        data.gravityGlobal = true;
+      if ((flags & 64) != 0)
+        data.mixGlobal = true;
+      data.mix = (flags & 128) != 0 ? input.readFloat() : 1;
+      skeletonData.physicsConstraints.push(data);
     }
     let defaultSkin = this.readSkin(input, skeletonData, true, nonessential);
     if (defaultSkin) {
@@ -7601,9 +8246,7 @@ var SkeletonBinary = class {
     n = this.linkedMeshes.length;
     for (let i = 0; i < n; i++) {
       let linkedMesh = this.linkedMeshes[i];
-      let skin = !linkedMesh.skin ? skeletonData.defaultSkin : skeletonData.findSkin(linkedMesh.skin);
-      if (!skin)
-        throw new Error("Not skin found for linked mesh.");
+      const skin = skeletonData.skins[linkedMesh.skinIndex];
       if (!linkedMesh.parent)
         throw new Error("Linked mesh parent must not be null");
       let parent = skin.getAttachment(linkedMesh.slotIndex, linkedMesh.parent);
@@ -7617,9 +8260,9 @@ var SkeletonBinary = class {
     this.linkedMeshes.length = 0;
     n = input.readInt(true);
     for (let i = 0; i < n; i++) {
-      let eventName = input.readStringRef();
+      let eventName = input.readString();
       if (!eventName)
-        throw new Error();
+        throw new Error("Event data name must not be null");
       let data = new EventData(eventName);
       data.intValue = input.readInt(false);
       data.floatValue = input.readFloat();
@@ -7649,10 +8292,12 @@ var SkeletonBinary = class {
         return null;
       skin = new Skin("default");
     } else {
-      let skinName = input.readStringRef();
+      let skinName = input.readString();
       if (!skinName)
         throw new Error("Skin name must not be null.");
       skin = new Skin(skinName);
+      if (nonessential)
+        Color.rgba8888ToColor(skin.color, input.readInt32());
       skin.bones.length = input.readInt(true);
       for (let i = 0, n = skin.bones.length; i < n; i++)
         skin.bones[i] = skeletonData.bones[input.readInt(true)];
@@ -7662,6 +8307,8 @@ var SkeletonBinary = class {
         skin.constraints.push(skeletonData.transformConstraints[input.readInt(true)]);
       for (let i = 0, n = input.readInt(true); i < n; i++)
         skin.constraints.push(skeletonData.pathConstraints[input.readInt(true)]);
+      for (let i = 0, n = input.readInt(true); i < n; i++)
+        skin.constraints.push(skeletonData.physicsConstraints[input.readInt(true)]);
       slotCount = input.readInt(true);
     }
     for (let i = 0; i < slotCount; i++) {
@@ -7679,21 +8326,23 @@ var SkeletonBinary = class {
   }
   readAttachment(input, skeletonData, skin, slotIndex, attachmentName, nonessential) {
     let scale = this.scale;
-    let name = input.readStringRef();
+    let flags = input.readByte();
+    const name = (flags & 8) != 0 ? input.readStringRef() : attachmentName;
     if (!name)
-      name = attachmentName;
-    switch (input.readByte()) {
+      throw new Error("Attachment name must not be null");
+    switch (flags & 7) {
+      // BUG?
       case AttachmentType.Region: {
-        let path = input.readStringRef();
-        let rotation = input.readFloat();
+        let path = (flags & 16) != 0 ? input.readStringRef() : null;
+        const color = (flags & 32) != 0 ? input.readInt32() : 4294967295;
+        const sequence = (flags & 64) != 0 ? this.readSequence(input) : null;
+        let rotation = (flags & 128) != 0 ? input.readFloat() : 0;
         let x = input.readFloat();
         let y = input.readFloat();
         let scaleX = input.readFloat();
         let scaleY = input.readFloat();
         let width = input.readFloat();
         let height = input.readFloat();
-        let color = input.readInt32();
-        let sequence = this.readSequence(input);
         if (!path)
           path = name;
         let region = this.attachmentLoader.newRegionAttachment(skin, name, path, sequence);
@@ -7714,13 +8363,12 @@ var SkeletonBinary = class {
         return region;
       }
       case AttachmentType.BoundingBox: {
-        let vertexCount = input.readInt(true);
-        let vertices = this.readVertices(input, vertexCount);
+        let vertices = this.readVertices(input, (flags & 16) != 0);
         let color = nonessential ? input.readInt32() : 0;
         let box = this.attachmentLoader.newBoundingBoxAttachment(skin, name);
         if (!box)
           return null;
-        box.worldVerticesLength = vertexCount << 1;
+        box.worldVerticesLength = vertices.length;
         box.vertices = vertices.vertices;
         box.bones = vertices.bones;
         if (nonessential)
@@ -7728,18 +8376,17 @@ var SkeletonBinary = class {
         return box;
       }
       case AttachmentType.Mesh: {
-        let path = input.readStringRef();
-        let color = input.readInt32();
-        let vertexCount = input.readInt(true);
-        let uvs = this.readFloatArray(input, vertexCount << 1, 1);
-        let triangles = this.readShortArray(input);
-        let vertices = this.readVertices(input, vertexCount);
-        let hullLength = input.readInt(true);
-        let sequence = this.readSequence(input);
+        let path = (flags & 16) != 0 ? input.readStringRef() : name;
+        const color = (flags & 32) != 0 ? input.readInt32() : 4294967295;
+        const sequence = (flags & 64) != 0 ? this.readSequence(input) : null;
+        const hullLength = input.readInt(true);
+        const vertices = this.readVertices(input, (flags & 128) != 0);
+        const uvs = this.readFloatArray(input, vertices.length, 1);
+        const triangles = this.readShortArray(input, (vertices.length - hullLength - 2) * 3);
         let edges = [];
         let width = 0, height = 0;
         if (nonessential) {
-          edges = this.readShortArray(input);
+          edges = this.readShortArray(input, input.readInt(true));
           width = input.readFloat();
           height = input.readFloat();
         }
@@ -7752,7 +8399,7 @@ var SkeletonBinary = class {
         Color.rgba8888ToColor(mesh.color, color);
         mesh.bones = vertices.bones;
         mesh.vertices = vertices.vertices;
-        mesh.worldVerticesLength = vertexCount << 1;
+        mesh.worldVerticesLength = vertices.length;
         mesh.triangles = triangles;
         mesh.regionUVs = uvs;
         if (sequence == null)
@@ -7767,19 +8414,19 @@ var SkeletonBinary = class {
         return mesh;
       }
       case AttachmentType.LinkedMesh: {
-        let path = input.readStringRef();
-        let color = input.readInt32();
-        let skinName = input.readStringRef();
-        let parent = input.readStringRef();
-        let inheritTimelines = input.readBoolean();
-        let sequence = this.readSequence(input);
+        const path = (flags & 16) != 0 ? input.readStringRef() : name;
+        if (path == null)
+          throw new Error("Path of linked mesh must not be null");
+        const color = (flags & 32) != 0 ? input.readInt32() : 4294967295;
+        const sequence = (flags & 64) != 0 ? this.readSequence(input) : null;
+        const inheritTimelines = (flags & 128) != 0;
+        const skinIndex = input.readInt(true);
+        const parent = input.readStringRef();
         let width = 0, height = 0;
         if (nonessential) {
           width = input.readFloat();
           height = input.readFloat();
         }
-        if (!path)
-          path = name;
         let mesh = this.attachmentLoader.newMeshAttachment(skin, name, path, sequence);
         if (!mesh)
           return null;
@@ -7790,24 +8437,23 @@ var SkeletonBinary = class {
           mesh.width = width * scale;
           mesh.height = height * scale;
         }
-        this.linkedMeshes.push(new LinkedMesh(mesh, skinName, slotIndex, parent, inheritTimelines));
+        this.linkedMeshes.push(new LinkedMesh(mesh, skinIndex, slotIndex, parent, inheritTimelines));
         return mesh;
       }
       case AttachmentType.Path: {
-        let closed2 = input.readBoolean();
-        let constantSpeed = input.readBoolean();
-        let vertexCount = input.readInt(true);
-        let vertices = this.readVertices(input, vertexCount);
-        let lengths = Utils.newArray(vertexCount / 3, 0);
+        const closed2 = (flags & 16) != 0;
+        const constantSpeed = (flags & 32) != 0;
+        const vertices = this.readVertices(input, (flags & 64) != 0);
+        const lengths = Utils.newArray(vertices.length / 6, 0);
         for (let i = 0, n = lengths.length; i < n; i++)
           lengths[i] = input.readFloat() * scale;
-        let color = nonessential ? input.readInt32() : 0;
-        let path = this.attachmentLoader.newPathAttachment(skin, name);
+        const color = nonessential ? input.readInt32() : 0;
+        const path = this.attachmentLoader.newPathAttachment(skin, name);
         if (!path)
           return null;
         path.closed = closed2;
         path.constantSpeed = constantSpeed;
-        path.worldVerticesLength = vertexCount << 1;
+        path.worldVerticesLength = vertices.length;
         path.vertices = vertices.vertices;
         path.bones = vertices.bones;
         path.lengths = lengths;
@@ -7816,11 +8462,11 @@ var SkeletonBinary = class {
         return path;
       }
       case AttachmentType.Point: {
-        let rotation = input.readFloat();
-        let x = input.readFloat();
-        let y = input.readFloat();
-        let color = nonessential ? input.readInt32() : 0;
-        let point = this.attachmentLoader.newPointAttachment(skin, name);
+        const rotation = input.readFloat();
+        const x = input.readFloat();
+        const y = input.readFloat();
+        const color = nonessential ? input.readInt32() : 0;
+        const point = this.attachmentLoader.newPointAttachment(skin, name);
         if (!point)
           return null;
         point.x = x * scale;
@@ -7831,15 +8477,14 @@ var SkeletonBinary = class {
         return point;
       }
       case AttachmentType.Clipping: {
-        let endSlotIndex = input.readInt(true);
-        let vertexCount = input.readInt(true);
-        let vertices = this.readVertices(input, vertexCount);
+        const endSlotIndex = input.readInt(true);
+        const vertices = this.readVertices(input, (flags & 16) != 0);
         let color = nonessential ? input.readInt32() : 0;
         let clip = this.attachmentLoader.newClippingAttachment(skin, name);
         if (!clip)
           return null;
         clip.endSlot = skeletonData.slots[endSlotIndex];
-        clip.worldVerticesLength = vertexCount << 1;
+        clip.worldVerticesLength = vertices.length;
         clip.vertices = vertices.vertices;
         clip.bones = vertices.bones;
         if (nonessential)
@@ -7850,20 +8495,19 @@ var SkeletonBinary = class {
     return null;
   }
   readSequence(input) {
-    if (!input.readBoolean())
-      return null;
     let sequence = new Sequence(input.readInt(true));
     sequence.start = input.readInt(true);
     sequence.digits = input.readInt(true);
     sequence.setupIndex = input.readInt(true);
     return sequence;
   }
-  readVertices(input, vertexCount) {
-    let scale = this.scale;
-    let verticesLength = vertexCount << 1;
-    let vertices = new Vertices();
-    if (!input.readBoolean()) {
-      vertices.vertices = this.readFloatArray(input, verticesLength, scale);
+  readVertices(input, weighted) {
+    const scale = this.scale;
+    const vertexCount = input.readInt(true);
+    const vertices = new Vertices();
+    vertices.length = vertexCount << 1;
+    if (!weighted) {
+      vertices.vertices = this.readFloatArray(input, vertices.length, scale);
       return vertices;
     }
     let weights = new Array();
@@ -7893,19 +8537,16 @@ var SkeletonBinary = class {
     }
     return array;
   }
-  readShortArray(input) {
-    let n = input.readInt(true);
+  readShortArray(input, n) {
     let array = new Array(n);
     for (let i = 0; i < n; i++)
-      array[i] = input.readShort();
+      array[i] = input.readInt(true);
     return array;
   }
   readAnimation(input, name, skeletonData) {
     input.readInt(true);
     let timelines = new Array();
     let scale = this.scale;
-    let tempColor1 = new Color();
-    let tempColor2 = new Color();
     for (let i = 0, n = input.readInt(true); i < n; i++) {
       let slotIndex = input.readInt(true);
       for (let ii = 0, nn = input.readInt(true); ii < nn; ii++) {
@@ -8107,7 +8748,16 @@ var SkeletonBinary = class {
     for (let i = 0, n = input.readInt(true); i < n; i++) {
       let boneIndex = input.readInt(true);
       for (let ii = 0, nn = input.readInt(true); ii < nn; ii++) {
-        let type = input.readByte(), frameCount = input.readInt(true), bezierCount = input.readInt(true);
+        let type = input.readByte(), frameCount = input.readInt(true);
+        if (type == BONE_INHERIT) {
+          let timeline = new InheritTimeline(frameCount, boneIndex);
+          for (let frame = 0; frame < frameCount; frame++) {
+            timeline.setFrame(frame, input.readFloat(), input.readByte());
+          }
+          timelines.push(timeline);
+          continue;
+        }
+        let bezierCount = input.readInt(true);
         switch (type) {
           case BONE_ROTATE:
             timelines.push(readTimeline1(input, new RotateTimeline(frameCount, bezierCount, boneIndex), 1));
@@ -8144,19 +8794,21 @@ var SkeletonBinary = class {
     for (let i = 0, n = input.readInt(true); i < n; i++) {
       let index = input.readInt(true), frameCount = input.readInt(true), frameLast = frameCount - 1;
       let timeline = new IkConstraintTimeline(frameCount, input.readInt(true), index);
-      let time = input.readFloat(), mix = input.readFloat(), softness = input.readFloat() * scale;
+      let flags = input.readByte();
+      let time = input.readFloat(), mix = (flags & 1) != 0 ? (flags & 2) != 0 ? input.readFloat() : 1 : 0;
+      let softness = (flags & 4) != 0 ? input.readFloat() * scale : 0;
       for (let frame = 0, bezier = 0; ; frame++) {
-        timeline.setFrame(frame, time, mix, softness, input.readByte(), input.readBoolean(), input.readBoolean());
+        timeline.setFrame(frame, time, mix, softness, (flags & 8) != 0 ? 1 : -1, (flags & 16) != 0, (flags & 32) != 0);
         if (frame == frameLast)
           break;
-        let time2 = input.readFloat(), mix2 = input.readFloat(), softness2 = input.readFloat() * scale;
-        switch (input.readByte()) {
-          case CURVE_STEPPED:
-            timeline.setStepped(frame);
-            break;
-          case CURVE_BEZIER:
-            setBezier(input, timeline, bezier++, frame, 0, time, time2, mix, mix2, 1);
-            setBezier(input, timeline, bezier++, frame, 1, time, time2, softness, softness2, scale);
+        flags = input.readByte();
+        const time2 = input.readFloat(), mix2 = (flags & 1) != 0 ? (flags & 2) != 0 ? input.readFloat() : 1 : 0;
+        const softness2 = (flags & 4) != 0 ? input.readFloat() * scale : 0;
+        if ((flags & 64) != 0) {
+          timeline.setStepped(frame);
+        } else if ((flags & 128) != 0) {
+          setBezier(input, timeline, bezier++, frame, 0, time, time2, mix, mix2, 1);
+          setBezier(input, timeline, bezier++, frame, 1, time, time2, softness, softness2, scale);
         }
         time = time2;
         mix = mix2;
@@ -8199,15 +8851,16 @@ var SkeletonBinary = class {
       let index = input.readInt(true);
       let data = skeletonData.pathConstraints[index];
       for (let ii = 0, nn = input.readInt(true); ii < nn; ii++) {
-        switch (input.readByte()) {
+        const type = input.readByte(), frameCount = input.readInt(true), bezierCount = input.readInt(true);
+        switch (type) {
           case PATH_POSITION:
-            timelines.push(readTimeline1(input, new PathConstraintPositionTimeline(input.readInt(true), input.readInt(true), index), data.positionMode == PositionMode.Fixed ? scale : 1));
+            timelines.push(readTimeline1(input, new PathConstraintPositionTimeline(frameCount, bezierCount, index), data.positionMode == PositionMode.Fixed ? scale : 1));
             break;
           case PATH_SPACING:
-            timelines.push(readTimeline1(input, new PathConstraintSpacingTimeline(input.readInt(true), input.readInt(true), index), data.spacingMode == SpacingMode.Length || data.spacingMode == SpacingMode.Fixed ? scale : 1));
+            timelines.push(readTimeline1(input, new PathConstraintSpacingTimeline(frameCount, bezierCount, index), data.spacingMode == SpacingMode.Length || data.spacingMode == SpacingMode.Fixed ? scale : 1));
             break;
           case PATH_MIX:
-            let timeline = new PathConstraintMixTimeline(input.readInt(true), input.readInt(true), index);
+            let timeline = new PathConstraintMixTimeline(frameCount, bezierCount, index);
             let time = input.readFloat(), mixRotate = input.readFloat(), mixX = input.readFloat(), mixY = input.readFloat();
             for (let frame = 0, bezier = 0, frameLast = timeline.getFrameCount() - 1; ; frame++) {
               timeline.setFrame(frame, time, mixRotate, mixX, mixY);
@@ -8229,6 +8882,42 @@ var SkeletonBinary = class {
               mixY = mixY2;
             }
             timelines.push(timeline);
+        }
+      }
+    }
+    for (let i = 0, n = input.readInt(true); i < n; i++) {
+      const index = input.readInt(true) - 1;
+      for (let ii = 0, nn = input.readInt(true); ii < nn; ii++) {
+        const type = input.readByte(), frameCount = input.readInt(true);
+        if (type == PHYSICS_RESET) {
+          const timeline = new PhysicsConstraintResetTimeline(frameCount, index);
+          for (let frame = 0; frame < frameCount; frame++)
+            timeline.setFrame(frame, input.readFloat());
+          timelines.push(timeline);
+          continue;
+        }
+        const bezierCount = input.readInt(true);
+        switch (type) {
+          case PHYSICS_INERTIA:
+            timelines.push(readTimeline1(input, new PhysicsConstraintInertiaTimeline(frameCount, bezierCount, index), 1));
+            break;
+          case PHYSICS_STRENGTH:
+            timelines.push(readTimeline1(input, new PhysicsConstraintStrengthTimeline(frameCount, bezierCount, index), 1));
+            break;
+          case PHYSICS_DAMPING:
+            timelines.push(readTimeline1(input, new PhysicsConstraintDampingTimeline(frameCount, bezierCount, index), 1));
+            break;
+          case PHYSICS_MASS:
+            timelines.push(readTimeline1(input, new PhysicsConstraintMassTimeline(frameCount, bezierCount, index), 1));
+            break;
+          case PHYSICS_WIND:
+            timelines.push(readTimeline1(input, new PhysicsConstraintWindTimeline(frameCount, bezierCount, index), 1));
+            break;
+          case PHYSICS_GRAVITY:
+            timelines.push(readTimeline1(input, new PhysicsConstraintGravityTimeline(frameCount, bezierCount, index), 1));
+            break;
+          case PHYSICS_MIX:
+            timelines.push(readTimeline1(input, new PhysicsConstraintMixTimeline(frameCount, bezierCount, index), 1));
         }
       }
     }
@@ -8340,7 +9029,9 @@ var SkeletonBinary = class {
         let event = new Event(time, eventData);
         event.intValue = input.readInt(false);
         event.floatValue = input.readFloat();
-        event.stringValue = input.readBoolean() ? input.readString() : eventData.stringValue;
+        event.stringValue = input.readString();
+        if (event.stringValue == null)
+          event.stringValue = eventData.stringValue;
         if (event.data.audioPath) {
           event.volume = input.readFloat();
           event.balance = input.readFloat();
@@ -8446,13 +9137,13 @@ var BinaryInput = class {
 };
 var LinkedMesh = class {
   parent;
-  skin;
+  skinIndex;
   slotIndex;
   mesh;
   inheritTimeline;
-  constructor(mesh, skin, slotIndex, parent, inheritDeform) {
+  constructor(mesh, skinIndex, slotIndex, parent, inheritDeform) {
     this.mesh = mesh;
-    this.skin = skin;
+    this.skinIndex = skinIndex;
     this.slotIndex = slotIndex;
     this.parent = parent;
     this.inheritTimeline = inheritDeform;
@@ -8461,9 +9152,11 @@ var LinkedMesh = class {
 var Vertices = class {
   bones;
   vertices;
-  constructor(bones = null, vertices = null) {
+  length;
+  constructor(bones = null, vertices = null, length = 0) {
     this.bones = bones;
     this.vertices = vertices;
+    this.length = length;
   }
 };
 var AttachmentType;
@@ -8529,6 +9222,7 @@ var BONE_SCALEY = 6;
 var BONE_SHEAR = 7;
 var BONE_SHEARX = 8;
 var BONE_SHEARY = 9;
+var BONE_INHERIT = 10;
 var SLOT_ATTACHMENT = 0;
 var SLOT_RGBA = 1;
 var SLOT_RGB = 2;
@@ -8540,10 +9234,18 @@ var ATTACHMENT_SEQUENCE = 1;
 var PATH_POSITION = 0;
 var PATH_SPACING = 1;
 var PATH_MIX = 2;
+var PHYSICS_INERTIA = 0;
+var PHYSICS_STRENGTH = 1;
+var PHYSICS_DAMPING = 2;
+var PHYSICS_MASS = 4;
+var PHYSICS_WIND = 5;
+var PHYSICS_GRAVITY = 6;
+var PHYSICS_MIX = 7;
+var PHYSICS_RESET = 8;
 var CURVE_STEPPED = 1;
 var CURVE_BEZIER = 2;
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/SkeletonBounds.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/SkeletonBounds.js
 var SkeletonBounds = class {
   /** The left edge of the axis aligned bounding box. */
   minX = 0;
@@ -8728,7 +9430,7 @@ var SkeletonBounds = class {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/Triangulator.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/Triangulator.js
 var Triangulator = class _Triangulator {
   convexPolygons = new Array();
   convexPolygonsIndices = new Array();
@@ -8934,7 +9636,7 @@ var Triangulator = class _Triangulator {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/SkeletonClipping.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/SkeletonClipping.js
 var SkeletonClipping = class _SkeletonClipping {
   triangulator = new Triangulator();
   clippingPolygon = new Array();
@@ -8979,6 +9681,72 @@ var SkeletonClipping = class _SkeletonClipping {
     return this.clipAttachment != null;
   }
   clipTriangles(vertices, verticesLength, triangles, trianglesLength, uvs, light, dark, twoColor) {
+    if (uvs && light && dark && typeof twoColor === "boolean")
+      this.clipTrianglesRender(vertices, verticesLength, triangles, trianglesLength, uvs, light, dark, twoColor);
+    else
+      this.clipTrianglesNoRender(vertices, verticesLength, triangles, trianglesLength);
+  }
+  clipTrianglesNoRender(vertices, verticesLength, triangles, trianglesLength) {
+    let clipOutput = this.clipOutput, clippedVertices = this.clippedVertices;
+    let clippedTriangles = this.clippedTriangles;
+    let polygons = this.clippingPolygons;
+    let polygonsCount = polygons.length;
+    let vertexSize = 2;
+    let index = 0;
+    clippedVertices.length = 0;
+    clippedTriangles.length = 0;
+    outer: for (let i = 0; i < trianglesLength; i += 3) {
+      let vertexOffset = triangles[i] << 1;
+      let x1 = vertices[vertexOffset], y1 = vertices[vertexOffset + 1];
+      vertexOffset = triangles[i + 1] << 1;
+      let x2 = vertices[vertexOffset], y2 = vertices[vertexOffset + 1];
+      vertexOffset = triangles[i + 2] << 1;
+      let x3 = vertices[vertexOffset], y3 = vertices[vertexOffset + 1];
+      for (let p = 0; p < polygonsCount; p++) {
+        let s = clippedVertices.length;
+        if (this.clip(x1, y1, x2, y2, x3, y3, polygons[p], clipOutput)) {
+          let clipOutputLength = clipOutput.length;
+          if (clipOutputLength == 0)
+            continue;
+          let clipOutputCount = clipOutputLength >> 1;
+          let clipOutputItems = this.clipOutput;
+          let clippedVerticesItems = Utils.setArraySize(clippedVertices, s + clipOutputCount * vertexSize);
+          for (let ii = 0; ii < clipOutputLength; ii += 2) {
+            let x = clipOutputItems[ii], y = clipOutputItems[ii + 1];
+            clippedVerticesItems[s] = x;
+            clippedVerticesItems[s + 1] = y;
+            s += 2;
+          }
+          s = clippedTriangles.length;
+          let clippedTrianglesItems = Utils.setArraySize(clippedTriangles, s + 3 * (clipOutputCount - 2));
+          clipOutputCount--;
+          for (let ii = 1; ii < clipOutputCount; ii++) {
+            clippedTrianglesItems[s] = index;
+            clippedTrianglesItems[s + 1] = index + ii;
+            clippedTrianglesItems[s + 2] = index + ii + 1;
+            s += 3;
+          }
+          index += clipOutputCount + 1;
+        } else {
+          let clippedVerticesItems = Utils.setArraySize(clippedVertices, s + 3 * vertexSize);
+          clippedVerticesItems[s] = x1;
+          clippedVerticesItems[s + 1] = y1;
+          clippedVerticesItems[s + 2] = x2;
+          clippedVerticesItems[s + 3] = y2;
+          clippedVerticesItems[s + 4] = x3;
+          clippedVerticesItems[s + 5] = y3;
+          s = clippedTriangles.length;
+          let clippedTrianglesItems = Utils.setArraySize(clippedTriangles, s + 3);
+          clippedTrianglesItems[s] = index;
+          clippedTrianglesItems[s + 1] = index + 1;
+          clippedTrianglesItems[s + 2] = index + 2;
+          index += 3;
+          continue outer;
+        }
+      }
+    }
+  }
+  clipTrianglesRender(vertices, verticesLength, triangles, trianglesLength, uvs, light, dark, twoColor) {
     let clipOutput = this.clipOutput, clippedVertices = this.clippedVertices;
     let clippedTriangles = this.clippedTriangles;
     let polygons = this.clippingPolygons;
@@ -9220,7 +9988,7 @@ var SkeletonClipping = class _SkeletonClipping {
   }
 };
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/SkeletonJson.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/SkeletonJson.js
 var SkeletonJson = class {
   attachmentLoader;
   /** Scales bone positions, image sizes, and translations as they are loaded. This allows different size images to be used at
@@ -9244,8 +10012,10 @@ var SkeletonJson = class {
       skeletonData.y = skeletonMap.y;
       skeletonData.width = skeletonMap.width;
       skeletonData.height = skeletonMap.height;
+      skeletonData.referenceScale = getValue(skeletonMap, "referenceScale", 100) * scale;
       skeletonData.fps = skeletonMap.fps;
-      skeletonData.imagesPath = skeletonMap.images;
+      skeletonData.imagesPath = skeletonMap.images ?? null;
+      skeletonData.audioPath = skeletonMap.audio ?? null;
     }
     if (root.bones) {
       for (let i = 0; i < root.bones.length; i++) {
@@ -9263,7 +10033,7 @@ var SkeletonJson = class {
         data.scaleY = getValue(boneMap, "scaleY", 1);
         data.shearX = getValue(boneMap, "shearX", 0);
         data.shearY = getValue(boneMap, "shearY", 0);
-        data.transformMode = Utils.enumValue(TransformMode, getValue(boneMap, "transform", "Normal"));
+        data.inherit = Utils.enumValue(Inherit, getValue(boneMap, "inherit", "Normal"));
         data.skinRequired = getValue(boneMap, "skin", false);
         let color = getValue(boneMap, "color", null);
         if (color)
@@ -9274,10 +10044,11 @@ var SkeletonJson = class {
     if (root.slots) {
       for (let i = 0; i < root.slots.length; i++) {
         let slotMap = root.slots[i];
+        let slotName = slotMap.name;
         let boneData = skeletonData.findBone(slotMap.bone);
         if (!boneData)
-          throw new Error(`Couldn't find bone ${slotMap.bone} for slot ${slotMap.name}`);
-        let data = new SlotData(skeletonData.slots.length, slotMap.name, boneData);
+          throw new Error(`Couldn't find bone ${slotMap.bone} for slot ${slotName}`);
+        let data = new SlotData(skeletonData.slots.length, slotName, boneData);
         let color = getValue(slotMap, "color", null);
         if (color)
           data.color.setFromString(color);
@@ -9286,6 +10057,7 @@ var SkeletonJson = class {
           data.darkColor = Color.fromString(dark);
         data.attachmentName = getValue(slotMap, "attachment", null);
         data.blendMode = Utils.enumValue(BlendMode, getValue(slotMap, "blend", "normal"));
+        data.visible = getValue(slotMap, "visible", true);
         skeletonData.slots.push(data);
       }
     }
@@ -9384,6 +10156,41 @@ var SkeletonJson = class {
         skeletonData.pathConstraints.push(data);
       }
     }
+    if (root.physics) {
+      for (let i = 0; i < root.physics.length; i++) {
+        const constraintMap = root.physics[i];
+        const data = new PhysicsConstraintData(constraintMap.name);
+        data.order = getValue(constraintMap, "order", 0);
+        data.skinRequired = getValue(constraintMap, "skin", false);
+        const boneName = constraintMap.bone;
+        const bone = skeletonData.findBone(boneName);
+        if (bone == null)
+          throw new Error("Physics bone not found: " + boneName);
+        data.bone = bone;
+        data.x = getValue(constraintMap, "x", 0);
+        data.y = getValue(constraintMap, "y", 0);
+        data.rotate = getValue(constraintMap, "rotate", 0);
+        data.scaleX = getValue(constraintMap, "scaleX", 0);
+        data.shearX = getValue(constraintMap, "shearX", 0);
+        data.limit = getValue(constraintMap, "limit", 5e3) * scale;
+        data.step = 1 / getValue(constraintMap, "fps", 60);
+        data.inertia = getValue(constraintMap, "inertia", 1);
+        data.strength = getValue(constraintMap, "strength", 100);
+        data.damping = getValue(constraintMap, "damping", 1);
+        data.massInverse = 1 / getValue(constraintMap, "mass", 1);
+        data.wind = getValue(constraintMap, "wind", 0);
+        data.gravity = getValue(constraintMap, "gravity", 0);
+        data.mix = getValue(constraintMap, "mix", 1);
+        data.inertiaGlobal = getValue(constraintMap, "inertiaGlobal", false);
+        data.strengthGlobal = getValue(constraintMap, "strengthGlobal", false);
+        data.dampingGlobal = getValue(constraintMap, "dampingGlobal", false);
+        data.massGlobal = getValue(constraintMap, "massGlobal", false);
+        data.windGlobal = getValue(constraintMap, "windGlobal", false);
+        data.gravityGlobal = getValue(constraintMap, "gravityGlobal", false);
+        data.mixGlobal = getValue(constraintMap, "mixGlobal", false);
+        skeletonData.physicsConstraints.push(data);
+      }
+    }
     if (root.skins) {
       for (let i = 0; i < root.skins.length; i++) {
         let skinMap = root.skins[i];
@@ -9421,6 +10228,15 @@ var SkeletonJson = class {
             let constraint = skeletonData.findPathConstraint(constraintName);
             if (!constraint)
               throw new Error(`Couldn't find path constraint ${constraintName} for skin ${skinMap.name}.`);
+            skin.constraints.push(constraint);
+          }
+        }
+        if (skinMap.physics) {
+          for (let ii = 0; ii < skinMap.physics.length; ii++) {
+            let constraintName = skinMap.physics[ii];
+            let constraint = skeletonData.findPhysicsConstraint(constraintName);
+            if (!constraint)
+              throw new Error(`Couldn't find physics constraint ${constraintName} for skin ${skinMap.name}.`);
             skin.constraints.push(constraint);
           }
         }
@@ -9808,6 +10624,13 @@ var SkeletonJson = class {
           } else if (timelineName === "sheary") {
             let timeline = new ShearYTimeline(frames, frames, boneIndex);
             timelines.push(readTimeline12(timelineMap, timeline, 0, 1));
+          } else if (timelineName === "inherit") {
+            let timeline = new InheritTimeline(frames, bone.index);
+            for (let frame = 0; frame < timelineMap.length; frame++) {
+              let aFrame = timelineMap[frame];
+              timeline.setFrame(frame, getValue(aFrame, "time", 0), Utils.enumValue(Inherit, getValue(aFrame, "inherit", "Normal")));
+            }
+            timelines.push(timeline);
           }
         }
       }
@@ -9952,6 +10775,50 @@ var SkeletonJson = class {
             }
             timelines.push(timeline);
           }
+        }
+      }
+    }
+    if (map.physics) {
+      for (let constraintName in map.physics) {
+        let constraintMap = map.physics[constraintName];
+        let constraintIndex = -1;
+        if (constraintName.length > 0) {
+          let constraint = skeletonData.findPhysicsConstraint(constraintName);
+          if (!constraint)
+            throw new Error("Physics constraint not found: " + constraintName);
+          constraintIndex = skeletonData.physicsConstraints.indexOf(constraint);
+        }
+        for (let timelineName in constraintMap) {
+          let timelineMap = constraintMap[timelineName];
+          let keyMap = timelineMap[0];
+          if (!keyMap)
+            continue;
+          let frames = timelineMap.length;
+          if (timelineName == "reset") {
+            const timeline2 = new PhysicsConstraintResetTimeline(frames, constraintIndex);
+            for (let frame = 0; keyMap != null; keyMap = timelineMap[frame + 1], frame++)
+              timeline2.setFrame(frame, getValue(keyMap, "time", 0));
+            timelines.push(timeline2);
+            continue;
+          }
+          let timeline;
+          if (timelineName == "inertia")
+            timeline = new PhysicsConstraintInertiaTimeline(frames, frames, constraintIndex);
+          else if (timelineName == "strength")
+            timeline = new PhysicsConstraintStrengthTimeline(frames, frames, constraintIndex);
+          else if (timelineName == "damping")
+            timeline = new PhysicsConstraintDampingTimeline(frames, frames, constraintIndex);
+          else if (timelineName == "mass")
+            timeline = new PhysicsConstraintMassTimeline(frames, frames, constraintIndex);
+          else if (timelineName == "wind")
+            timeline = new PhysicsConstraintWindTimeline(frames, frames, constraintIndex);
+          else if (timelineName == "gravity")
+            timeline = new PhysicsConstraintGravityTimeline(frames, frames, constraintIndex);
+          else if (timelineName == "mix")
+            timeline = new PhysicsConstraintMixTimeline(frames, frames, constraintIndex);
+          else
+            continue;
+          timelines.push(readTimeline12(timelineMap, timeline, 0, 1));
         }
       }
     }
@@ -10169,7 +11036,7 @@ function getValue(map, property, defaultValue) {
   return map[property] !== void 0 ? map[property] : defaultValue;
 }
 
-// node_modules/spine41/node_modules/@esotericsoftware/spine-core/dist/polyfills.js
+// node_modules/spine42/node_modules/@esotericsoftware/spine-core/dist/polyfills.js
 (() => {
   if (typeof Math.fround === "undefined") {
     Math.fround = /* @__PURE__ */ (function(array) {
@@ -10180,7 +11047,7 @@ function getValue(map, property, defaultValue) {
   }
 })();
 
-// node_modules/spine41/dist/WebGL.js
+// node_modules/spine42/dist/WebGL.js
 var ManagedWebGLRenderingContext = class {
   canvas;
   gl;
@@ -10214,7 +11081,7 @@ var ManagedWebGLRenderingContext = class {
   }
 };
 
-// node_modules/spine41/dist/GLTexture.js
+// node_modules/spine42/dist/GLTexture.js
 var GLTexture = class _GLTexture extends Texture {
   context;
   texture = null;
@@ -10302,7 +11169,7 @@ var GLTexture = class _GLTexture extends Texture {
   }
 };
 
-// node_modules/spine41/dist/Vector3.js
+// node_modules/spine42/dist/Vector3.js
 var Vector3 = class {
   x = 0;
   y = 0;
@@ -10378,7 +11245,7 @@ var Vector3 = class {
   }
 };
 
-// node_modules/spine41/dist/Matrix4.js
+// node_modules/spine42/dist/Matrix4.js
 var M00 = 0;
 var M01 = 4;
 var M02 = 8;
@@ -10633,7 +11500,7 @@ var Matrix4 = class _Matrix4 {
   }
 };
 
-// node_modules/spine41/dist/Camera.js
+// node_modules/spine42/dist/Camera.js
 var OrthoCamera = class {
   position = new Vector3(0, 0, 0);
   direction = new Vector3(0, 0, -1);
@@ -10685,7 +11552,7 @@ var OrthoCamera = class {
   }
 };
 
-// node_modules/spine41/dist/Shader.js
+// node_modules/spine42/dist/Shader.js
 var Shader = class _Shader {
   vertexShader;
   fragmentShader;
@@ -10946,7 +11813,7 @@ void main () {
   }
 };
 
-// node_modules/spine41/dist/Mesh.js
+// node_modules/spine42/dist/Mesh.js
 var Mesh = class {
   attributes;
   context;
@@ -11127,7 +11994,7 @@ var VertexAttributeType;
   VertexAttributeType2[VertexAttributeType2["Float"] = 0] = "Float";
 })(VertexAttributeType || (VertexAttributeType = {}));
 
-// node_modules/spine41/dist/PolygonBatcher.js
+// node_modules/spine42/dist/PolygonBatcher.js
 var GL_ONE = 1;
 var GL_ONE_MINUS_SRC_COLOR = 769;
 var GL_SRC_ALPHA = 770;
@@ -11258,7 +12125,7 @@ var PolygonBatcher = class _PolygonBatcher {
   }
 };
 
-// node_modules/spine41/dist/ShapeRenderer.js
+// node_modules/spine42/dist/ShapeRenderer.js
 var ShapeRenderer = class {
   context;
   isDrawing = false;
@@ -11566,7 +12433,7 @@ var ShapeType;
   ShapeType2[ShapeType2["Filled"] = 4] = "Filled";
 })(ShapeType || (ShapeType = {}));
 
-// node_modules/spine41/dist/SkeletonDebugRenderer.js
+// node_modules/spine42/dist/SkeletonDebugRenderer.js
 var SkeletonDebugRenderer = class _SkeletonDebugRenderer {
   boneLineColor = new Color(1, 0, 0, 1);
   boneOriginColor = new Color(0, 1, 0, 1);
@@ -11769,7 +12636,7 @@ var SkeletonDebugRenderer = class _SkeletonDebugRenderer {
   }
 };
 
-// node_modules/spine41/dist/SkeletonRenderer.js
+// node_modules/spine42/dist/SkeletonRenderer.js
 var Renderable = class {
   vertices;
   numVertices;
@@ -11937,9 +12804,13 @@ var SkeletonRenderer = class _SkeletonRenderer {
     }
     clipper.clipEnd();
   }
+  /** Returns the {@link SkeletonClipping} used by this renderer for use with e.g. {@link Skeleton.getBounds} **/
+  getSkeletonClipping() {
+    return this.clipper;
+  }
 };
 
-// node_modules/spine41/dist/SceneRenderer.js
+// node_modules/spine42/dist/SceneRenderer.js
 var quad = [
   0,
   0,
@@ -12411,7 +13282,7 @@ var ResizeMode;
   ResizeMode2[ResizeMode2["Fit"] = 2] = "Fit";
 })(ResizeMode || (ResizeMode = {}));
 
-// viewer/src/generated/kernel41.ts
+// viewer/src/generated/kernel42.ts
 var createKernel = async (canvas, assets, signal) => {
   const started = performance.now();
   const binary = assets.binary;
@@ -12439,7 +13310,7 @@ var createKernel = async (canvas, assets, signal) => {
     statistics.texturePixels = 0;
   };
   try {
-    const atlasText = await fetchText(assets.atlas, signal, assets.resourceHashes[assets.atlas] ?? "");
+    const atlasText = normalizeNpotAtlasFilters(await fetchText(assets.atlas, signal, assets.resourceHashes[assets.atlas] ?? ""), assets.pages);
     const alphaModes = new Set(Object.values(assets.pages).map((page) => page.pma));
     if (alphaModes.size !== 1) throw new ViewerError("UNSUPPORTED_RENDER_FEATURE", "Mixed page alpha modes require 4.3.");
     const pma = Object.values(assets.pages)[0]?.pma ?? false;
@@ -12496,7 +13367,7 @@ var createKernel = async (canvas, assets, signal) => {
     } });
     listen();
     const world = () => {
-      skeleton.updateWorldTransform();
+      skeleton.updateWorldTransform(Physics.update);
     };
     skeleton.setToSetupPose();
     world();
@@ -12533,7 +13404,8 @@ var createKernel = async (canvas, assets, signal) => {
       return [
         ...skeleton.ikConstraints.map((c) => ({ name: c.data.name, type: "ik", values: { mix: c.mix, bendDirection: c.bendDirection } })),
         ...skeleton.transformConstraints.map((c) => ({ name: c.data.name, type: "transform", values: { mixRotate: c.mixRotate, mixX: c.mixX, mixY: c.mixY } })),
-        ...skeleton.pathConstraints.map((c) => ({ name: c.data.name, type: "path", values: { position: c.position, spacing: c.spacing } }))
+        ...skeleton.pathConstraints.map((c) => ({ name: c.data.name, type: "path", values: { position: c.position, spacing: c.spacing } })),
+        ...skeleton.physicsConstraints.map((c) => ({ name: c.data.name, type: "physics", values: { inertia: c.inertia, strength: c.strength, damping: c.damping, mix: c.mix } }))
       ];
     };
     const pose = () => ({
@@ -12591,6 +13463,7 @@ var createKernel = async (canvas, assets, signal) => {
         emitted = [];
         emit = events;
         try {
+          skeleton.update(delta);
           state.update(delta);
           state.apply(skeleton);
           world();
@@ -12654,4 +13527,4 @@ var createKernel = async (canvas, assets, signal) => {
 export {
   createKernel
 };
-//# sourceMappingURL=kernel41-OYOW4D5H.js.map
+//# sourceMappingURL=kernel42-5UKK2KJ5.js.map

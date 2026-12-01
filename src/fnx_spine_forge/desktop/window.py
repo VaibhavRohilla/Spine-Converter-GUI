@@ -114,6 +114,7 @@ QPushButton:focus, QComboBox:focus, QLineEdit:focus, QTreeWidget:focus {{
     border:1px solid {accent};
 }}
 QPushButton#primary {{background:#2563EB;color:white;font-weight:600}}
+QPushButton#primary:disabled {{background:{field};color:#64748B}}
 QTreeWidget,QPlainTextEdit,QTextEdit,QComboBox,QListWidget,QLineEdit {{
     background:{field};border:1px solid {border};border-radius:7px}}
 QPlainTextEdit,QTextEdit {{padding:9px}} QComboBox,QLineEdit {{padding:7px 9px}}
@@ -124,6 +125,51 @@ QSplitter::handle {{background:{border}; width:3px;}}
 
 
 _STYLE = _build_stylesheet()
+
+
+def _folder_asset_path(source_root: Path, asset_name: str) -> Path:
+    root = source_root.resolve()
+    path = (root / asset_name).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError("Inspected asset path escapes its selected source folder")
+    return path
+
+
+def _bundle_output_path(path: str, container: PackageContainer) -> Path:
+    destination = Path(path)
+    if container is PackageContainer.ZIP and destination.suffix.lower() != ".zip":
+        destination = destination.with_name(f"{destination.name}.zip")
+    elif container is PackageContainer.FOLDER and destination.suffix.lower() == ".zip":
+        destination = destination.with_suffix("")
+    return destination
+
+
+def _folder_output_path(parent: Path, folder_name: str) -> Path:
+    name = folder_name.strip()
+    invalid_characters = '<>:"|?*'
+    reserved_names = {"CON", "PRN", "AUX", "NUL"} | {
+        f"{prefix}{index}"
+        for prefix in ("COM", "LPT")
+        for index in range(1, 10)
+    }
+    if (
+        not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or any(character in invalid_characters or ord(character) < 32 for character in name)
+        or name.endswith((".", " "))
+        or name.split(".", maxsplit=1)[0].upper() in reserved_names
+    ):
+        raise ValueError("Enter one valid folder name, without a path or invalid characters.")
+    return parent / name
+
+
+def _bundle_output_dialog_options() -> QFileDialog.Option:
+    return (
+        QFileDialog.Option.DontUseNativeDialog
+        | QFileDialog.Option.DontConfirmOverwrite
+    )
 
 
 class IntakePanel(QFrame):
@@ -215,7 +261,8 @@ class ToolPage(QWidget):
         self.source_patch_label.setVisible(tool is Tool.ATLAS)
         row.addWidget(self.source_patch_label)
         row.addWidget(self.version_policy)
-        row.addWidget(QLabel("Format"))
+        self.format_label = QLabel("Format")
+        row.addWidget(self.format_label)
         row.addWidget(self.format)
         row.addWidget(self.output_button)
         row.addWidget(self.destination, 1)
@@ -228,7 +275,8 @@ class ToolPage(QWidget):
         auth.addStretch(1)
         controls.addLayout(auth)
         buttons = QHBoxLayout()
-        self.validate_button = QPushButton("Validate")
+        self.validate_button = QPushButton("Validate output")
+        self.validate_button.setToolTip("Validate an output file or folder after conversion.")
         self.convert_button = QPushButton("Convert")
         self.convert_button.setObjectName("primary")
         self.cancel_button = QPushButton("Cancel")
@@ -245,9 +293,10 @@ class ToolPage(QWidget):
         buttons.addStretch(1)
         controls.addLayout(buttons)
         self.controls.setMaximumHeight(170)
-        self.experimental.setVisible(tool is not Tool.ATLAS)
+        self.experimental.setVisible(True)
         self.source_risk.setVisible(tool is not Tool.ATLAS)
         self.format.setVisible(tool is not Tool.ATLAS)
+        self.format_label.setVisible(tool is not Tool.ATLAS)
         self.version_policy.setVisible(tool is Tool.ATLAS)
         self.source_format_label.setVisible(tool is not Tool.ATLAS)
         self.source_format.setVisible(tool is not Tool.ATLAS)
@@ -469,6 +518,7 @@ class MainWindow(QMainWindow):
             page.target.currentIndexChanged.connect(self._target_changed_callback(tool))
             page.format.currentTextChanged.connect(self._format_changed_callback(tool))
             page.experimental.toggled.connect(self._authorization_callback(tool))
+            page.source_risk.toggled.connect(self._authorization_callback(tool))
             page.output_button.clicked.connect(self._button_callback(self._choose_output, tool))
             page.convert_button.clicked.connect(self._button_callback(self._convert, tool))
             page.cancel_button.clicked.connect(self._button_callback(self._cancel, tool))
@@ -556,13 +606,12 @@ class MainWindow(QMainWindow):
             self._selected_target(Tool.SKELETON),
             experimental=page.experimental.isChecked(),
         )
-        if (
-            not formats
-            and page.experimental.isChecked()
-            and self.services.skeletons.planner.structural_plan(
-                self._skeleton.version, self._selected_target(Tool.SKELETON)
-            ).route
-        ):
+        if not formats and self.services.skeletons.planner.structural_plan(
+            self._skeleton.version, self._selected_target(Tool.SKELETON)
+        ).route:
+            # Output encoding availability is separate from route qualification.
+            # Show JSON when an exact structural route exists; authorization still
+            # gates Convert in _refresh_controls and _convert.
             formats = (SkeletonFormat.JSON,)
         page.format.blockSignals(True)
         page.format.clear()
@@ -582,6 +631,20 @@ class MainWindow(QMainWindow):
 
     def _format_changed_callback(self, tool: Tool) -> Callable[[str], None]:
         def invoke(_format: str) -> None:
+            if tool is Tool.BUNDLE:
+                output = self._outputs.get(tool)
+                if output is not None:
+                    container = (
+                        PackageContainer.FOLDER
+                        if self.tool_pages[tool].format.currentText().lower()
+                        == PackageContainer.FOLDER.value
+                        else PackageContainer.ZIP
+                    )
+                    normalized = _bundle_output_path(str(output), container)
+                    self._outputs[tool] = normalized
+                    page = self.tool_pages[tool]
+                    page.destination.setText(str(normalized))
+                    page.destination.setToolTip(str(normalized))
             self._refresh_controls(tool)
 
         return invoke
@@ -592,9 +655,9 @@ class MainWindow(QMainWindow):
             value = page.target.itemText(index) if index >= 0 else ""
             if value:
                 self._selected_targets[tool] = value
-            self._refresh_controls(tool)
             if tool is Tool.SKELETON:
                 self._refresh_skeleton_formats()
+            self._refresh_controls(tool)
 
         return invoke
 
@@ -603,6 +666,8 @@ class MainWindow(QMainWindow):
 
     def _authorization_callback(self, tool: Tool) -> Callable[[bool], None]:
         def refresh(_authorized: bool) -> None:
+            if tool is Tool.ATLAS:
+                self._refresh_target_candidates(tool)
             self._refresh_controls(tool)
 
         return refresh
@@ -640,11 +705,18 @@ class MainWindow(QMainWindow):
             if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
                 self._preview_image(path, tool)
             elif suffix == ".atlas":
-                self._load_source(Tool.ATLAS, str(path))
-                self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+                self.inspector_title.setText(path.name)
+                self.inspector_details.setText(
+                    "Atlas asset in this bundle. Choose Atlas Converter in navigation "
+                    "to inspect or convert the atlas independently."
+                )
             elif suffix in {".json", ".skel"}:
-                self._load_source(Tool.SKELETON, str(path))
-                self.navigation.setCurrentRow(list(Tool).index(Tool.SKELETON))
+                self.inspector_title.setText(path.name)
+                self.inspector_details.setText(
+                    "Skeleton asset · "
+                    f"{self._asset_kinds.get(id(item), FileType.SKELETON_JSON).value}\n"
+                    f"{path}\nDouble-clicking keeps this asset bundle in Bundle Converter."
+                )
 
         return invoke
 
@@ -656,28 +728,16 @@ class MainWindow(QMainWindow):
 
     def _open(self, tool: Tool) -> None:
         if tool is Tool.BUNDLE:
-            path, _ = QFileDialog.getOpenFileName(
+            paths, _ = QFileDialog.getOpenFileNames(
                 self,
-                "Open asset",
+                "Open assets",
                 "",
                 "Supported assets (*.zip *.json *.skel *.atlas *.png *.jpg *.jpeg *.webp);;"
                 "Spine skeletons (*.json *.skel);;Atlas files (*.atlas);;"
                 "Images (*.png *.jpg *.jpeg *.webp);;ZIP archives (*.zip)",
             )
-            if path:
-                suffix = Path(path).suffix.lower()
-                if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
-                    self._preview_image(Path(path), Tool.BUNDLE)
-                    return
-                if suffix in {".atlas", ".txt"}:
-                    self._load_source(Tool.ATLAS, path)
-                    self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
-                    return
-                if suffix in {".json", ".skel"}:
-                    self._load_source(Tool.SKELETON, path)
-                    self.navigation.setCurrentRow(list(Tool).index(Tool.SKELETON))
-                    return
-                self._load_source(tool, path)
+            if paths:
+                self._open_bundle_selection(tuple(Path(value) for value in paths))
             return
         elif tool is Tool.SKELETON:
             path, _ = QFileDialog.getOpenFileName(
@@ -694,6 +754,42 @@ class MainWindow(QMainWindow):
             assert_never(tool)
         if path:
             self._load_source(tool, path)
+
+    def _open_bundle_selection(self, paths: tuple[Path, ...]) -> None:
+        """Load a selected bundle or asset set into the Bundle Converter."""
+        if not paths:
+            return
+        bundles = tuple(path for path in paths if path.is_dir() or path.suffix.lower() == ".zip")
+        if bundles:
+            if len(bundles) != 1 or len(paths) != 1:
+                self._show_problem(
+                    "MIXED_BUNDLE_SELECTION",
+                    "Select one folder or ZIP at a time, or select source asset files together.",
+                )
+                return
+            self._load_source(Tool.BUNDLE, str(bundles[0]))
+            self.navigation.setCurrentRow(list(Tool).index(Tool.BUNDLE))
+            return
+
+        supported = {".json", ".skel", ".atlas", ".txt", ".png", ".jpg", ".jpeg", ".webp"}
+        invalid = tuple(path for path in paths if path.suffix.lower() not in supported)
+        if invalid:
+            self._show_problem(
+                "UNSUPPORTED_SELECTION",
+                "Every selected file must be a Spine skeleton, atlas, or supported texture image.",
+            )
+            return
+
+        roots = {path.resolve().parent for path in paths}
+        if len(roots) != 1 or any(not path.is_file() for path in paths):
+            self._show_problem(
+                "INVALID_ASSET_SET",
+                "Select readable files from one folder so relative dependencies stay together.",
+            )
+            return
+
+        self._load_source(Tool.BUNDLE, str(next(iter(roots))))
+        self.navigation.setCurrentRow(list(Tool).index(Tool.BUNDLE))
 
     def _open_folder(self, tool: Tool) -> None:
         path = QFileDialog.getExistingDirectory(self, "Open source folder")
@@ -734,9 +830,14 @@ class MainWindow(QMainWindow):
         page.asset_list.clear()
         self._asset_paths.clear()
         self._asset_kinds.clear()
+        source = self._source.get(Tool.BUNDLE)
+        source_root = source.resolve() if source is not None and source.is_dir() else None
         for asset in inspection.manifest.assets:
             item = QListWidgetItem(self._asset_label(asset))
-            self._asset_paths[id(item)] = Path(asset.path)
+            asset_path = Path(asset.path)
+            if source_root is not None:
+                asset_path = _folder_asset_path(source_root, asset.path)
+            self._asset_paths[id(item)] = asset_path
             self._asset_kinds[id(item)] = asset.kind
             item.setToolTip(
                 f"{asset.kind.value} · {asset.byte_size:,} bytes · "
@@ -762,11 +863,17 @@ class MainWindow(QMainWindow):
         if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
             self._preview_image(path, Tool.BUNDLE)
         elif suffix == ".atlas":
-            self._load_source(Tool.ATLAS, str(path))
-            self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+            self.inspector_title.setText(path.name)
+            self.inspector_details.setText(
+                "Atlas asset in this bundle. Choose Atlas Converter in navigation "
+                "to inspect or convert the atlas independently."
+            )
         elif suffix in {".json", ".skel"}:
-            self._load_source(Tool.SKELETON, str(path))
-            self.navigation.setCurrentRow(list(Tool).index(Tool.SKELETON))
+            self.inspector_title.setText(path.name)
+            self.inspector_details.setText(
+                "Skeleton asset in this bundle. Choose Skeleton Converter in navigation "
+                "to inspect or convert the skeleton independently."
+            )
 
     def _preview_image(self, path: Path, tool: Tool) -> None:
         page = self.tool_pages[tool]
@@ -842,7 +949,7 @@ class MainWindow(QMainWindow):
             if asset_kind is FileType.TEXTURE:
                 self._preview_image(path_value, tool)
             elif asset_kind is FileType.ATLAS:
-                self._preview_atlas_page(path_value, tool)
+                self._preview_atlas_page(path_value, Tool.BUNDLE)
             elif asset_kind in {FileType.SKELETON_JSON, FileType.SKELETON_BINARY}:
                 self.inspector_title.setText(path_value.name)
                 self.inspector_details.setText(
@@ -854,8 +961,27 @@ class MainWindow(QMainWindow):
 
     def _preview_atlas_page(self, atlas_path: Path, tool: Tool) -> None:
         if self._atlas is None or self._source.get(Tool.ATLAS) != atlas_path:
-            self._load_source(Tool.ATLAS, str(atlas_path))
-            self.navigation.setCurrentRow(list(Tool).index(Tool.ATLAS))
+            try:
+                atlas = self.services.inspect_atlas(atlas_path)
+            except (OSError, ValueError, UnicodeError) as exc:
+                self._show_problem("ATLAS_INSPECTION_FAILED", str(exc))
+                return
+            if not atlas.pages:
+                self._show_problem("ATLAS_NO_PAGES", f"Atlas has no pages: {atlas_path}")
+                return
+            page_index = min(self._atlas_page_index, len(atlas.pages) - 1)
+            image_path = atlas_path.parent / atlas.pages[page_index].name
+            if not image_path.is_file():
+                self._show_problem(
+                    "ATLAS_PAGE_MISSING", f"Atlas page image is missing: {image_path}"
+                )
+                return
+            self._preview_image(image_path, tool)
+            self.inspector_title.setText(f"Atlas page · {atlas.pages[page_index].name}")
+            self.inspector_details.setText(
+                f"Atlas: {atlas_path.name}\nPage {page_index + 1} of {len(atlas.pages)}\n"
+                f"Regions: {sum(index == page_index for index in atlas.region_pages)}"
+            )
             return
         if not self._atlas.pages:
             self._show_problem("ATLAS_NO_PAGES", f"Atlas has no pages: {atlas_path}")
@@ -908,6 +1034,9 @@ class MainWindow(QMainWindow):
         elif tool is Tool.ATLAS:
             self._atlas = None
             self._atlas_version = None
+            page.version_policy.setEnabled(True)
+            page.version_policy.setVisible(True)
+            page.source_patch_label.setVisible(True)
             page.version_policy.setCurrentIndex(0)
             page.target.clear()
             self._selected_targets.pop(tool, None)
@@ -921,11 +1050,32 @@ class MainWindow(QMainWindow):
         if tool is Tool.BUNDLE:
             container = page.format.currentText().lower()
             if container == PackageContainer.FOLDER.value:
-                path = QFileDialog.getExistingDirectory(self, "Choose output folder")
+                parent = QFileDialog.getExistingDirectory(
+                    self, "Choose parent folder for export"
+                )
+                if not parent:
+                    return
+                folder_name, accepted = QInputDialog.getText(
+                    self, "Name export folder", "New folder name:", text="converted"
+                )
+                if not accepted:
+                    return
+                try:
+                    output = _folder_output_path(Path(parent), folder_name)
+                except ValueError as exc:
+                    self._show_problem("INVALID_OUTPUT_NAME", str(exc))
+                    return
+                path = str(output)
             else:
                 path, _ = QFileDialog.getSaveFileName(
-                    self, "Choose output ZIP", "converted.zip", "ZIP archives (*.zip)"
+                    self,
+                    "Choose output ZIP",
+                    "converted.zip",
+                    "ZIP archives (*.zip)",
+                    options=_bundle_output_dialog_options(),
                 )
+                if path:
+                    path = str(_bundle_output_path(path, PackageContainer.ZIP))
         else:
             suffix = ".atlas"
             if tool is Tool.SKELETON:
@@ -934,11 +1084,18 @@ class MainWindow(QMainWindow):
                 )
             path, _ = QFileDialog.getSaveFileName(self, "Choose output", f"converted{suffix}")
         if path:
-            self._outputs[tool] = Path(path)
+            output = Path(path)
+            if output.exists():
+                self._show_problem(
+                    "OUTPUT_EXISTS",
+                    f"The destination already exists. Choose a new output path: {output}",
+                )
+                return
+            self._outputs[tool] = output
             page.open_viewer_button.setEnabled(False)
-            page.destination.setText(path)
-            page.destination.setToolTip(path)
-            page.validate_button.setEnabled(True)
+            page.destination.setText(str(output))
+            page.destination.setToolTip(str(output))
+            page.validate_button.setEnabled(output.exists())
             self._refresh_controls(tool)
 
     def _refresh_controls(self, tool: Tool) -> None:
@@ -947,6 +1104,7 @@ class MainWindow(QMainWindow):
         target = self._selected_targets.get(tool, "")
         qualified = False
         route_available = False
+        source_risk_required = False
         if tool is Tool.BUNDLE and self._inspection is not None:
             selected: list[str] = [
                 self._tree_bundle_ids[id(item)]
@@ -972,6 +1130,11 @@ class MainWindow(QMainWindow):
             route_available = bool(selected) and all(
                 (row := self._inspection.targets.get(bundle, {}).get(target)) is not None
                 and bool(row.route)
+                for bundle in selected
+            )
+            source_risk_required = bool(selected) and any(
+                (row := self._inspection.targets.get(bundle, {}).get(target)) is not None
+                and row.source_risk_authorization_required
                 for bundle in selected
             )
         elif tool is Tool.SKELETON and self._skeleton is not None:
@@ -1014,7 +1177,11 @@ class MainWindow(QMainWindow):
             if explicitly_selected and unresolved:
                 qualified = False
                 route_available = False
-        authorized = qualified or (page.experimental.isChecked() and route_available)
+        structurally_authorized = qualified or (
+            page.experimental.isChecked() and route_available
+        )
+        source_risk_authorized = not source_risk_required or page.source_risk.isChecked()
+        authorized = structurally_authorized and source_risk_authorized
         output = self._outputs.get(tool)
         extension_matches = True
         if output is not None and tool is Tool.SKELETON:
@@ -1027,10 +1194,14 @@ class MainWindow(QMainWindow):
         elif output is not None and tool is Tool.BUNDLE:
             container_value = page.format.currentText().lower()
             extension_matches = (
-                container_value == PackageContainer.FOLDER.value
-                if output.is_dir()
+                output.suffix.lower() != ".zip"
+                if container_value == PackageContainer.FOLDER.value
                 else output.suffix.lower() == ".zip"
             )
+        destination_available = output is not None and not output.exists()
+        format_available = tool is not Tool.SKELETON or bool(
+            page.format.currentData() or page.format.currentText()
+        )
         page.validate_button.setEnabled(
             output is not None
             and output.exists()
@@ -1048,14 +1219,37 @@ class MainWindow(QMainWindow):
         page.convert_button.setEnabled(
             source is not None
             and inspected
-            and output is not None
+            and destination_available
             and authorized
             and bool(target)
             and extension_matches
+            and format_available
             and tool not in self._active
             and not unresolved
             and self.jobs.accepting
         )
+        blocked_reasons: list[str] = []
+        if source is None:
+            blocked_reasons.append("Choose a source first.")
+        if not inspected:
+            blocked_reasons.append("Wait for source inspection to finish.")
+        if not target:
+            blocked_reasons.append("Select a target version.")
+        if output is None:
+            blocked_reasons.append("Choose an output destination.")
+        elif output.exists():
+            blocked_reasons.append("The output destination already exists; choose a new name.")
+        if not extension_matches:
+            blocked_reasons.append("Choose an output destination that matches the selected format.")
+        if not format_available:
+            blocked_reasons.append("No output format is available for this skeleton route.")
+        if not qualified and not (page.experimental.isChecked() and route_available):
+            blocked_reasons.append("Authorize experimental structural conversion for this route.")
+        if source_risk_required and not page.source_risk.isChecked():
+            blocked_reasons.append("Authorize the known source export risk.")
+        if unresolved:
+            blocked_reasons.append("Resolve the selected bundle dependencies first.")
+        page.convert_button.setToolTip("\n".join(blocked_reasons))
 
     def _refresh_target_candidates(self, tool: Tool) -> None:
         """Render backend candidates without replacing a user's selected target."""
@@ -1232,6 +1426,20 @@ class MainWindow(QMainWindow):
                         "Authorize experimental structural conversion to proceed.",
                     )
                     return
+            source_risk_required = False
+            if self._inspection is not None:
+                source_risk_required = any(
+                    (row := self._inspection.targets.get(bundle, {}).get(target)) is not None
+                    and row.source_risk_authorization_required
+                    for bundle in selected
+                )
+            if source_risk_required and not page.source_risk.isChecked():
+                self._show_problem(
+                    "SOURCE_EXPORT_RISK_AUTHORIZATION_REQUIRED",
+                    "This source version has a known export risk. "
+                    "Authorize that risk before converting.",
+                )
+                return
             request: JobRequest = BundleConversionJob(
                 uuid4(),
                 source,
@@ -1251,6 +1459,17 @@ class MainWindow(QMainWindow):
             if skeleton is None:
                 self._show_problem("SOURCE_NOT_INSPECTED", "Inspect a skeleton before converting.")
                 return
+            selected_format = page.format.currentText()
+            try:
+                output_format = SkeletonFormat(selected_format)
+            except ValueError:
+                self._show_problem(
+                    "SKELETON_OUTPUT_FORMAT_UNAVAILABLE",
+                    "No supported output format is available for this skeleton route. "
+                    "Choose another target version or authorize an available route.",
+                )
+                self._refresh_controls(tool)
+                return
             if not page.experimental.isChecked() and target != (skeleton.version):
                 capability = next(
                     (c for c in self._skeleton_capabilities if c.target_version == target),
@@ -1267,7 +1486,7 @@ class MainWindow(QMainWindow):
                 source,
                 output,
                 target,
-                SkeletonFormat(page.format.currentText()),
+                output_format,
                 page.experimental.isChecked(),
                 page.source_risk.isChecked(),
             )
@@ -1673,6 +1892,13 @@ class MainWindow(QMainWindow):
         page.source_version.setText(detected or "Unavailable · atlas has no patch metadata")
         if detected in self.services.atlas_source_versions():
             page.version_policy.setCurrentText(detected)
+            page.version_policy.setEnabled(False)
+            page.version_policy.setVisible(False)
+            page.source_patch_label.setVisible(False)
+        else:
+            page.version_policy.setEnabled(True)
+            page.version_policy.setVisible(True)
+            page.source_patch_label.setVisible(True)
         self.inspector_title.setText(
             f"Atlas · source version detected from associated skeleton: {detected}"
             if detected is not None

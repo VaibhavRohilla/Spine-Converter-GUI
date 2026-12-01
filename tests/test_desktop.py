@@ -14,11 +14,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QEventLoop, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QComboBox
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QListWidgetItem
 from test_rc1_qualification import subset
 
 from fnx_spine_forge.binary import BinaryCodecRegistry
-from fnx_spine_forge.bundle_models import SkeletonFormat
+from fnx_spine_forge.bundle_models import PackageContainer, SkeletonFormat
 from fnx_spine_forge.conversion.planner import ConversionPlanner
 from fnx_spine_forge.conversion.registry import EXACT_ROUTE_PAIRS
 from fnx_spine_forge.desktop.contracts import (
@@ -29,8 +29,15 @@ from fnx_spine_forge.desktop.contracts import (
 )
 from fnx_spine_forge.desktop.jobs import MAX_CONCURRENT_JOBS, JobController
 from fnx_spine_forge.desktop.services import DesktopServices, PublishedConversion
-from fnx_spine_forge.desktop.window import MainWindow
+from fnx_spine_forge.desktop.window import (
+    MainWindow,
+    _bundle_output_dialog_options,
+    _bundle_output_path,
+    _folder_asset_path,
+    _folder_output_path,
+)
 from fnx_spine_forge.json_types import encode_json
+from fnx_spine_forge.models import FileType
 from fnx_spine_forge.parsers import parse_atlas
 
 
@@ -58,6 +65,91 @@ def _wait(window: MainWindow, app: QApplication) -> None:
         window.jobs.cleaned.disconnect(cleaned)
     app.processEvents()
     assert window.jobs.active_count == 0
+
+
+def test_folder_asset_path_resolves_relative_manifest_member(tmp_path: Path) -> None:
+    source = tmp_path / "bundle"
+    image = source / "nested" / "MafiaLogo.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"image")
+    assert _folder_asset_path(source, "nested/MafiaLogo.png") == image.resolve()
+    with pytest.raises(ValueError, match="escapes"):
+        _folder_asset_path(source, "../outside.png")
+
+
+def test_bundle_output_path_adds_zip_extension_only_for_zip() -> None:
+    assert _bundle_output_path("/tmp/converted", PackageContainer.ZIP) == Path(
+        "/tmp/converted.zip"
+    )
+    assert _bundle_output_path("/tmp/converted.ZIP", PackageContainer.ZIP) == Path(
+        "/tmp/converted.ZIP"
+    )
+    assert _bundle_output_path("/tmp/converted", PackageContainer.FOLDER) == Path(
+        "/tmp/converted"
+    )
+    assert _bundle_output_path("/tmp/converted.zip", PackageContainer.FOLDER) == Path(
+        "/tmp/converted"
+    )
+
+
+def test_folder_output_path_uses_parent_and_validates_one_new_name(tmp_path: Path) -> None:
+    assert _folder_output_path(tmp_path, "converted") == tmp_path / "converted"
+    with pytest.raises(ValueError, match="valid folder name"):
+        _folder_output_path(tmp_path, "../converted")
+    with pytest.raises(ValueError, match="valid folder name"):
+        _folder_output_path(tmp_path, "CON")
+
+
+def test_bundle_output_picker_uses_consistent_save_dialog_without_overwrite() -> None:
+    options = _bundle_output_dialog_options()
+    assert options & QFileDialog.Option.DontUseNativeDialog
+    assert options & QFileDialog.Option.DontConfirmOverwrite
+
+
+def test_bundle_multi_file_open_loads_parent_folder_and_stays_in_bundle(
+    application: QApplication, tmp_path: Path
+) -> None:
+    source = tmp_path / "assets"
+    source.mkdir()
+    skeleton = source / "hero.json"
+    atlas = source / "hero.atlas"
+    texture = source / "hero.png"
+    skeleton.write_text(
+        json.dumps(
+            {
+                "skeleton": {"spine": "3.8.99"},
+                "bones": [{"name": "root"}],
+                "slots": [],
+                "skins": [],
+                "animations": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    atlas.write_text(
+        "hero.png\nformat: RGBA8888\nregion\n  xy: 0,0\n  size: 1,1\n",
+        encoding="utf-8",
+    )
+    texture.write_bytes(Path("tests/fixtures/spine38/golden_ingot.png").read_bytes())
+    window = MainWindow()
+    window._open_bundle_selection((skeleton, atlas, texture))
+    assert window._source[Tool.BUNDLE] == source
+    assert window.navigation.currentRow() == list(Tool).index(Tool.BUNDLE)
+    window.close()
+
+
+def test_bundle_asset_activation_does_not_navigate_to_dedicated_converter(
+    application: QApplication,
+) -> None:
+    window = MainWindow()
+    window.navigation.setCurrentRow(list(Tool).index(Tool.BUNDLE))
+    atlas = Path("tests/fixtures/spine38/golden_ingot.atlas").resolve()
+    item = QListWidgetItem("golden_ingot.atlas")
+    window._asset_paths[id(item)] = atlas
+    window._asset_kinds[id(item)] = FileType.ATLAS
+    window._item_callback(Tool.BUNDLE)(item)
+    assert window.navigation.currentRow() == list(Tool).index(Tool.BUNDLE)
+    window.close()
 
 
 def test_bundle_ui_converts_real_fixture_and_reinspects(
@@ -95,6 +187,67 @@ def test_bundle_ui_converts_real_fixture_and_reinspects(
     assert checked.manifest.assets and checked.manifest.bundles
     assert ready.bundle_id in {b.bundle_id for b in checked.manifest.bundles}
     assert source.exists()
+    window.close()
+
+
+def test_bundle_convert_requires_both_route_and_source_risk_authorizations(
+    application: QApplication, tmp_path: Path
+) -> None:
+    window = MainWindow()
+    source = Path("tests/fixtures/spine38").resolve()
+    window._load_source(Tool.BUNDLE, str(source))
+    _wait(window, application)
+    page = window.tool_pages[Tool.BUNDLE]
+    assert window._inspection is not None
+    bundle_id = next(
+        bundle.bundle_id
+        for bundle in window._inspection.manifest.bundles
+        if window._inspection.states[bundle.bundle_id].value == "READY"
+    )
+    item = next(
+        page.tree.topLevelItem(index)
+        for index in range(page.tree.topLevelItemCount())
+        if page.tree.topLevelItem(index).text(0) == bundle_id
+    )
+    item.setSelected(True)
+    page.target.setCurrentText("4.2.43")
+    output = tmp_path / "authorized-bundle.zip"
+    window._outputs[Tool.BUNDLE] = output
+    page.destination.setText(str(output))
+    window._refresh_controls(Tool.BUNDLE)
+    assert not page.convert_button.isEnabled()
+    page.experimental.setChecked(True)
+    assert not page.convert_button.isEnabled()
+    page.source_risk.setChecked(True)
+    assert page.convert_button.isEnabled()
+    assert not page.validate_button.isEnabled()
+    assert page.validate_button.text() == "Validate output"
+    window.close()
+
+
+def test_bundle_asset_explorer_resolves_atlas_against_selected_folder(
+    application: QApplication,
+) -> None:
+    window = MainWindow()
+    source = Path("tests/fixtures/spine38").resolve()
+    window._load_source(Tool.BUNDLE, str(source))
+    _wait(window, application)
+    page = window.tool_pages[Tool.BUNDLE]
+    atlas_item = next(
+        page.asset_list.item(index)
+        for index in range(page.asset_list.count())
+        if page.asset_list.item(index).text().find("golden_ingot.atlas") >= 0
+    )
+    atlas_path = window._asset_paths[id(atlas_item)]
+    assert atlas_path == source / "golden_ingot.atlas"
+    assert atlas_path.is_file()
+
+    page.asset_list.setCurrentItem(atlas_item)
+    _wait(window, application)
+
+    assert window._source[Tool.ATLAS] == atlas_path
+    assert window._atlas is not None
+    assert window.tool_pages[Tool.BUNDLE].preview_pixmap is not None
     window.close()
 
 

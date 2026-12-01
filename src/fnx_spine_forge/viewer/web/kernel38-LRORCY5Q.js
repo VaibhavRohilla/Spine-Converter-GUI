@@ -1,11 +1,12 @@
 import {
   admitBinary
-} from "./chunk-IAPAV3DS.js";
+} from "./chunk-YRMJESZ5.js";
 import {
   fetchBytes,
   fetchText,
-  loadImage
-} from "./chunk-KSMY2OZ5.js";
+  loadImage,
+  normalizeNpotAtlasFilters
+} from "./chunk-24TIQAXG.js";
 import {
   ViewerError,
   cancelled,
@@ -10962,7 +10963,7 @@ var createKernel = async (canvas, assets, signal) => {
     statistics.texturePixels = 0;
   };
   try {
-    const atlasText = await fetchText(assets.atlas, signal, assets.resourceHashes[assets.atlas] ?? "");
+    const atlasText = normalizeNpotAtlasFilters(await fetchText(assets.atlas, signal, assets.resourceHashes[assets.atlas] ?? ""), assets.pages);
     const alphaModes = new Set(Object.values(assets.pages).map((page) => page.pma));
     if (alphaModes.size !== 1) throw new ViewerError("UNSUPPORTED_RENDER_FEATURE", "Mixed page alpha modes require 4.3.");
     const pma = Object.values(assets.pages)[0]?.pma ?? false;
@@ -11177,4 +11178,4 @@ var createKernel = async (canvas, assets, signal) => {
 export {
   createKernel
 };
-//# sourceMappingURL=kernel38-X6BT4IZH.js.map
+//# sourceMappingURL=kernel38-LRORCY5Q.js.map

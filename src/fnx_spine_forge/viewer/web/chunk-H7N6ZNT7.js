@@ -9,7 +9,7 @@ import {
 } from "./chunk-WW22T4CN.js";
 import {
   sha256
-} from "./chunk-KSMY2OZ5.js";
+} from "./chunk-24TIQAXG.js";
 import {
   ViewerError,
   cancelled,
@@ -61,11 +61,11 @@ function createHostBridge(viewer) {
 
 // viewer/src/generated/factories.ts
 var factories = {
-  "3.8": () => import("./kernel38-X6BT4IZH.js"),
-  "4.0": () => import("./kernel40-TOIOUESG.js"),
-  "4.1": () => import("./kernel41-OYOW4D5H.js"),
-  "4.2": () => import("./kernel42-UP4KBX54.js"),
-  "4.3": () => import("./kernel43-77AOU623.js")
+  "3.8": () => import("./kernel38-LRORCY5Q.js"),
+  "4.0": () => import("./kernel40-QY6FF4F4.js"),
+  "4.1": () => import("./kernel41-R2BXTFHV.js"),
+  "4.2": () => import("./kernel42-5UKK2KJ5.js"),
+  "4.3": () => import("./kernel43-7E4ORK6M.js")
 };
 
 // viewer/src/clock.ts
@@ -705,4 +705,4 @@ export {
   cleanDebug,
   SpineViewer
 };
-//# sourceMappingURL=chunk-7YGNOL7M.js.map
+//# sourceMappingURL=chunk-H7N6ZNT7.js.map
