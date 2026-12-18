@@ -69,6 +69,39 @@ def test_asset_set_conversion_reinspects_output_and_preserves_texture(tmp_path):
     assert {p.name: p.read_bytes() for p in source.iterdir()} == before
 
 
+@pytest.mark.parametrize(
+    ("source_images", "source_audio", "expected_images"),
+    [
+        (r"C:\Users\artist\project\images", r"C:\Users\artist\project\audio", ""),
+        ("images/", "audio/", "images/"),
+    ],
+)
+def test_asset_set_conversion_rewrites_machine_local_spine_paths_only(
+    tmp_path, source_images, source_audio, expected_images
+):
+    source, _ = _copy_bundle(tmp_path / "source")
+    skeleton_path = source / "golden_ingot.json"
+    document = json.loads(skeleton_path.read_bytes())
+    document["skeleton"]["images"] = source_images
+    document["skeleton"]["audio"] = source_audio
+    skeleton_path.write_text(json.dumps(document))
+
+    result = AssetSetConverter(experimental_structural=True).convert(
+        source,
+        "golden_ingot.json",
+        "4.2.43",
+        source_risk_policy=SourceRiskPolicy.ALLOW_WITH_DIAGNOSTIC,
+    )
+
+    assert result.status is ConversionStatus.STRUCTURALLY_VERIFIED, result.diagnostics
+    assert result.outputs is not None
+    converted = json.loads(result.outputs["golden_ingot.json"])
+    assert converted["skeleton"]["images"] == expected_images
+    assert converted["skeleton"]["audio"] == ("" if source_audio.startswith("C:") else "audio/")
+    assert converted["animations"]
+    assert InspectionService().inspect(str(source)).ok
+
+
 def test_asset_set_rejects_atlas_schema_mismatched_with_skeleton_version(tmp_path):
     source, _ = _copy_bundle(tmp_path / "source")
     atlas = AtlasConverter(experimental_structural=True).convert(

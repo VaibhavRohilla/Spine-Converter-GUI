@@ -23,10 +23,13 @@ def _curve_controls(
     c2 = require_number(frame.get("c2", 0), f"{context}.c2")
     c3 = require_number(frame.get("c3", 1), f"{context}.c3")
     c4 = require_number(frame.get("c4", 1), f"{context}.c4")
-    controls = (cx1, c2, c3, c4)
-    if any(not 0 <= value <= 1 for value in controls):
-        raise MigrationError(f"{context}: normalized Bézier controls must be in [0, 1]")
-    return controls
+    # Spine 3.8 stores time controls (curve, c3) and value controls (c2, c4)
+    # in the same normalized-looking record. Only time controls must stay in
+    # the segment interval; value controls deliberately support easing
+    # overshoot and are scaled by the channel delta during migration.
+    if not 0 <= cx1 <= 1 or not 0 <= c3 <= 1:
+        raise MigrationError(f"{context}: Bézier time controls must be in [0, 1]")
+    return cx1, c2, c3, c4
 
 
 def _target_curve(

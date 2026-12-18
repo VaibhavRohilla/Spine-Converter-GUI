@@ -16,7 +16,7 @@ from fnx_spine_forge.conversion import (
     SkeletonConverter,
     SourceFeature,
 )
-from fnx_spine_forge.conversion.curves import _color_channels
+from fnx_spine_forge.conversion.curves import _color_channels, _curve_controls, _curve_fields
 from fnx_spine_forge.conversion.document import require_number, require_records
 from fnx_spine_forge.conversion.errors import MigrationError
 from fnx_spine_forge.conversion.migrate_41_to_42 import migrate_41_to_42
@@ -187,6 +187,31 @@ def test_shared_color_decoder_uses_typed_scratch_state_and_handles_empty_timelin
     assert count == 4 and error <= 1e-12
     assert frames[0]["__color_components"] == "authored"
     assert "__color_components" not in frames[1]
+
+
+def test_spine_38_curve_conversion_preserves_value_overshoot_per_channel():
+    frames = [
+        {"time": 2.0, "x": 10.0, "y": -4.0, "curve": 0.25, "c2": 1.35, "c3": 0.75, "c4": -0.2},
+        {"time": 6.0, "x": 18.0, "y": 4.0},
+    ]
+
+    assert _curve_controls(frames[0], "overshoot") == (0.25, 1.35, 0.75, -0.2)
+    count, error = _curve_fields(frames, (("x", 0.0), ("y", 0.0)), "overshoot")
+
+    assert count == 2
+    assert error == 0.0
+    assert frames[0]["curve"] == pytest.approx(
+        [3.0, 20.8, 5.0, 8.4, 3.0, 6.8, 5.0, -5.6]
+    )
+    assert not {"c2", "c3", "c4"}.intersection(frames[0])
+
+
+@pytest.mark.parametrize("time_control", [-0.01, 1.01])
+def test_spine_38_curve_conversion_rejects_out_of_segment_time_controls(time_control):
+    with pytest.raises(MigrationError, match="time controls"):
+        _curve_controls(
+            {"curve": time_control, "c2": 1.4, "c3": 0.7, "c4": -0.3}, "invalid time"
+        )
 
 
 def test_direct_writer_admission_uses_registered_route_kind():

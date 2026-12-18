@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from ..inspection import InspectionService
-from ..json_types import JSONObject
+from ..json_types import JSONDocument, JSONObject, decode_json_object, encode_json
 from ..progress import Stage
 from ..source import AssetSource
 from .atlas import AtlasConverter
@@ -354,8 +355,11 @@ class AssetSetConverter:
                     name: self._atlases.convert(data, right, source_version=left)
                     for name, data in current_atlases.items()
                 }
+                portable_skeleton = self._portable_asset_paths(
+                    result.output, skeleton_path, tuple(textures)
+                )
                 self._validate_stage(
-                    {skeleton_path: result.output, **next_atlases, **textures}, skeleton_path
+                    {skeleton_path: portable_skeleton, **next_atlases, **textures}, skeleton_path
                 )
             except (ValueError, UnicodeError, OSError) as exc:
                 asset = (
@@ -370,7 +374,7 @@ class AssetSetConverter:
                 )
                 codes = exc.codes if isinstance(exc, AssetSetValidationError) else ()
                 return RouteFailure(left, right, asset, feature, (str(exc),), codes)
-            current_skeleton, current_atlases = result.output, next_atlases
+            current_skeleton, current_atlases = portable_skeleton, next_atlases
             hop_evidence: JSONObject = {
                 "source": left,
                 "target": right,
@@ -383,6 +387,46 @@ class AssetSetConverter:
             }
             hop_results.append(hop_evidence)
         return RouteSuccess(current_skeleton, current_atlases, tuple(hop_results))
+
+    @staticmethod
+    def _portable_asset_paths(
+        skeleton: bytes, skeleton_path: str, texture_paths: tuple[str, ...]
+    ) -> bytes:
+        """Replace machine-local Spine folders with paths inside the resolved bundle."""
+        document = decode_json_object(skeleton, "converted skeleton")
+        metadata_value = document.get("skeleton")
+        if not isinstance(metadata_value, dict):
+            raise AssetSetValidationError(
+                "Converted skeleton metadata must be an object",
+                skeleton_path,
+                "skeleton_metadata",
+                (),
+            )
+        metadata: JSONDocument = metadata_value
+        texture_directories = tuple(
+            str(PurePosixPath(path).parent) for path in texture_paths
+        )
+        shared_texture_directory = (
+            posixpath.commonpath(texture_directories) if texture_directories else "."
+        )
+        if not shared_texture_directory:
+            shared_texture_directory = "."
+        skeleton_directory = str(PurePosixPath(skeleton_path).parent)
+        relative_texture_directory = posixpath.relpath(
+            shared_texture_directory, skeleton_directory
+        )
+        if relative_texture_directory == ".":
+            relative_texture_directory = ""
+        elif not relative_texture_directory.endswith("/"):
+            relative_texture_directory += "/"
+
+        for field, replacement in (("images", relative_texture_directory), ("audio", "")):
+            value = metadata.get(field)
+            if isinstance(value, str) and (
+                PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute()
+            ):
+                metadata[field] = replacement
+        return encode_json(document)
 
     def _convert_hop(
         self,
